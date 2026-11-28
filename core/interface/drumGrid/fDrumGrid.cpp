@@ -61,19 +61,14 @@ static void functPads(uint8_t pad, uint8_t state, int16_t velo)
 
     if (col < 8)
     {
-        switch (row)
+        // Columns 1-8 are tracks 1-8; the 4 rows are 4 steps. Shift + pad mutes the track.
+        if (DG->buttons->isButtonPressed(interfaceButtonShift) && DG->heldTrack < 0 && !DG->sweepActive)
         {
-            case 0: DG->onStepPad(col, state); break;
-            case 1: DG->onStepPad(col + 8, state); break;
-            case 2:
-                if (state == buttonPress)
-                    DG->onTrackPad(col);
-                break;
-            case 3:
-                if (state == buttonPress)
-                    DG->onMutePad(col);
-                break;
+            if (state == buttonPress)
+                DG->onMutePad(col);
+            return;
         }
+        DG->onGridPad(col, row, state);
         return;
     }
 
@@ -123,7 +118,18 @@ static void functScreenButton(uint8_t button, uint8_t state)
     }
 }
 
+// Left / Right = track, Up / Down = step (Shift + Up / Down = page), like the pattern editor.
 static void functLeft()
+{
+    DG->moveCursor(-1, 0);
+}
+
+static void functRight()
+{
+    DG->moveCursor(1, 0);
+}
+
+static void functUp()
 {
     if (DG->buttons->isButtonPressed(interfaceButtonShift))
         DG->changePage(-1);
@@ -131,22 +137,12 @@ static void functLeft()
         DG->moveCursor(0, -1);
 }
 
-static void functRight()
+static void functDown()
 {
     if (DG->buttons->isButtonPressed(interfaceButtonShift))
         DG->changePage(1);
     else
         DG->moveCursor(0, 1);
-}
-
-static void functUp()
-{
-    DG->moveCursor(-1, 0);
-}
-
-static void functDown()
-{
-    DG->moveCursor(1, 0);
 }
 
 static void functDelete()
@@ -211,7 +207,7 @@ void cDrumGridModule::start(uint32_t options)
     (void)options;
     moduleRefresh = 1;
 
-    heldCol = -1;
+    heldTrack = -1;
     pendingShortcutFx = -1;
     sweepActive = false;
     patternButtonHeld = false;
@@ -260,7 +256,7 @@ void cDrumGridModule::start(uint32_t options)
 void cDrumGridModule::stop()
 {
     moduleRefresh = 0;
-    heldCol = -1;
+    heldTrack = -1;
     sweepActive = false;
     mtPadBoard.releaseAllInstruments();
     padsBacklight.clearGlobalPads(1, 1, 1);
@@ -282,7 +278,7 @@ void cDrumGridModule::update()
     {
         lastPlayPos = pos;
 
-        if (pos >= 0 && followPlayhead && heldCol < 0 && !sweepActive)
+        if (pos >= 0 && followPlayhead && heldTrack < 0 && !sweepActive)
         {
             const uint8_t playPage = pos / kStepsPerPage;
             if (playPage != page && playPage < pageCount())
@@ -292,6 +288,7 @@ void cDrumGridModule::update()
             }
         }
 
+        updatePadWindow();
         refreshGrid();
         refreshStepPadLights();
     }
@@ -321,6 +318,32 @@ bool cDrumGridModule::cursorHasTrig()
 void cDrumGridModule::ensureCursorVisible()
 {
     page = cursorStep / kStepsPerPage;
+    updatePadWindow();
+}
+
+// The pads show 4 steps of all 8 tracks. While playing with Follow on they follow the
+// playhead (like the screen page); otherwise they show the 4 steps around the cursor.
+bool cDrumGridModule::updatePadWindow()
+{
+    if (heldTrack >= 0)
+    {
+        return false; // never move the pads out from under a held finger
+    }
+
+    uint8_t start;
+    if (followPlayhead && lastPlayPos >= 0 && !sweepActive)
+        start = (lastPlayPos / kPadRows) * kPadRows;
+    else if (sweepActive)
+        start = (sweepEnd / kPadRows) * kPadRows;
+    else
+        start = (cursorStep / kPadRows) * kPadRows;
+
+    if (start == padWindow)
+    {
+        return false;
+    }
+    padWindow = start;
+    return true;
 }
 
 // Each track's default instrument and note come from its first trig in the pattern,
@@ -343,7 +366,7 @@ void cDrumGridModule::initRowDefaults()
             }
         }
     }
-    for (uint8_t t = 0; t < kRows; t++)
+    for (uint8_t t = 0; t < kTracks; t++)
     {
         rowInstrument[t] = defaultInstrument;
         rowNote[t] = isBeatSliceInstrument(defaultInstrument) ? FIRST_BEAT_SLICE_NOTE
@@ -364,7 +387,7 @@ void cDrumGridModule::initRowDefaults()
 
 void cDrumGridModule::markEdited()
 {
-    if (heldCol >= 0)
+    if (heldTrack >= 0)
     {
         editedWhileHeld = true;
     }
@@ -428,27 +451,29 @@ void cDrumGridModule::switchToPatternEditor()
 // Input handling
 //=============================================================================================
 
-void cDrumGridModule::onStepPad(uint8_t col, uint8_t state)
+void cDrumGridModule::onGridPad(uint8_t track, uint8_t padRow, uint8_t state)
 {
-    const uint8_t step = page * kStepsPerPage + col;
+    const uint8_t step = padWindow + padRow;
 
     if (state == buttonPress)
     {
-        if (step >= patternLength())
+        if (step >= patternLength() || track >= kTracks)
         {
             return; // ignore pads past the pattern end
         }
 
         if (sweepActive)
         {
-            setSweepEnd(step); // while setting up a sweep, a step pad moves its end
+            // While setting up a sweep, a pad in the sweep's track moves its end.
+            if (track == cursorTrack)
+                setSweepEnd(step);
             return;
         }
 
-        if (heldCol >= 0)
+        if (heldTrack >= 0)
         {
-            // Holding one step and tapping another starts a sweep between them.
-            if ((int8_t)col != heldCol)
+            // Holding one step and tapping another in the same track starts a sweep between them.
+            if (track == heldTrack && step != heldStep)
             {
                 editedWhileHeld = true; // keep the held trig when it's released
                 startSweep(cursorStep, step);
@@ -456,52 +481,56 @@ void cDrumGridModule::onStepPad(uint8_t col, uint8_t state)
             return;
         }
 
+        const bool trackChanged = (track != cursorTrack);
+        cursorTrack = track;
         cursorStep = step;
-        heldCol = col;
+        heldTrack = track;
+        heldStep = step;
         heldTimer = 0;
         editedWhileHeld = false;
         createdOnPress = false;
         pendingShortcutFx = -1;
 
-        if (!stepHasTrig(stepAt(cursorTrack, step)))
+        if (!stepHasTrig(stepAt(track, step)))
         {
-            placeTrig(cursorTrack, step);
+            placeTrig(track, step);
             createdOnPress = true;
         }
-        previewStep(cursorTrack, step);
+        previewStep(track, step);
+
+        if (page != step / kStepsPerPage)
+        {
+            page = step / kStepsPerPage;
+            refreshTitle();
+        }
+        if (trackChanged)
+        {
+            lightUpPadBoard();
+        }
     }
     else if (state == buttonRelease)
     {
-        if ((int8_t)col != heldCol)
+        if ((int8_t)track != heldTrack || step != heldStep)
         {
             return;
         }
-        heldCol = -1;
+        heldTrack = -1;
 
         // A quick tap on an existing trig with nothing edited removes it (Elektron style).
-        if (!createdOnPress && !editedWhileHeld && heldTimer < kTapTimeMs &&
-            stepHasTrig(stepAt(cursorTrack, step)))
+        if (!createdOnPress && !editedWhileHeld && heldTimer < kTapTimeMs && stepHasTrig(stepAt(track, step)))
         {
-            removeTrig(cursorTrack, step);
+            removeTrig(track, step);
+        }
+
+        if (updatePadWindow())
+        {
+            lightUpPadBoard();
         }
     }
 
     refreshGrid();
     refreshLabels();
     refreshStepPadLights();
-}
-
-void cDrumGridModule::onTrackPad(uint8_t track)
-{
-    if (heldCol >= 0 || sweepActive)
-    {
-        return; // don't jump tracks while a step is held
-    }
-    cursorTrack = track;
-    pendingShortcutFx = -1;
-    refreshGrid();
-    refreshLabels();
-    lightUpPadBoard();
 }
 
 void cDrumGridModule::onMutePad(uint8_t track)
@@ -539,6 +568,7 @@ void cDrumGridModule::onPagePad(uint8_t newPage)
     {
         cursorStep = patternLength() - 1;
     }
+    updatePadWindow();
     refreshTitle();
     refreshGrid();
     refreshLabels();
@@ -685,6 +715,21 @@ void cDrumGridModule::onEncoder(int16_t value)
         return;
     }
 
+    // Vol and Micro use the pattern editor's own logic, so an unlocked step starts from the
+    // instrument's volume (not 0) and behaves exactly like the V / m columns.
+    if (selectedParam == paramVolume || selectedParam == paramMicromove)
+    {
+        sequencer.setSelection(cursorStep, t, cursorStep, t);
+        if (selectedParam == paramVolume)
+            sequencer.changeSelectionVolume(value);
+        else
+            sequencer.changeSelectionMicromove(value);
+        markEdited();
+        refreshGrid();
+        refreshLabels();
+        return;
+    }
+
     newFileManager.storePatternUndoRevision();
 
     switch (selectedParam)
@@ -696,16 +741,6 @@ void cDrumGridModule::onEncoder(int16_t value)
         case paramNote:
             // On a Beat Slice instrument this steps through its slices.
             s.note = clampNoteForInstrument(s.note + value, s.instrument);
-            break;
-
-        case paramVolume:
-            // -1 = no lock (track default), then 0..100
-            s.volume = clamp<int>(s.volume + value, Sequencer::STEP_VELO_DEFAULT, 100);
-            break;
-
-        case paramMicromove:
-            // -1 = on the grid, then 0..100
-            s.micromove = clamp<int>(s.micromove + value, -1, 100);
             break;
 
         case paramFx1Type:
@@ -807,11 +842,11 @@ void cDrumGridModule::moveCursor(int8_t dTrack, int8_t dStep)
         return;
     }
 
-    if (heldCol >= 0)
+    if (heldTrack >= 0)
     {
         return;
     }
-    cursorTrack = clamp<int>(cursorTrack + dTrack, 0, kRows - 1);
+    cursorTrack = clamp<int>(cursorTrack + dTrack, 0, kTracks - 1);
     cursorStep = clamp<int>(cursorStep + dStep, 0, patternLength() - 1);
     pendingShortcutFx = -1;
 
@@ -821,12 +856,8 @@ void cDrumGridModule::moveCursor(int8_t dTrack, int8_t dStep)
     if (oldPage != page)
     {
         refreshTitle();
-        lightUpPadBoard();
     }
-    else if (dTrack != 0)
-    {
-        lightUpPadBoard(); // track row lights follow the cursor
-    }
+    lightUpPadBoard(); // pads follow the cursor
     refreshGrid();
     refreshLabels();
 }
@@ -1017,6 +1048,7 @@ void cDrumGridModule::startSweep(uint8_t anchorStep, uint8_t endStep)
     sweepSlot = (sweepConflicts(this, 1) < sweepConflicts(this, 0)) ? 1 : 0;
 
     page = sweepEnd / kStepsPerPage;
+    updatePadWindow();
 
     refreshTitle();
     refreshGrid();
@@ -1031,13 +1063,12 @@ void cDrumGridModule::setSweepEnd(int16_t endStep)
     const uint8_t oldPage = page;
     page = sweepEnd / kStepsPerPage;
 
+    (void)oldPage;
+    updatePadWindow();
     refreshTitle();
     refreshGrid();
     refreshLabels();
-    if (oldPage != page)
-    {
-        lightUpPadBoard();
-    }
+    lightUpPadBoard();
 }
 
 void cDrumGridModule::sweepShortcut(uint8_t fxType)
@@ -1125,6 +1156,7 @@ void cDrumGridModule::applySweep()
     cursorStep = from;
     selectedParam = sweepSlot ? paramFx2Value : paramFx1Value;
     page = cursorStep / kStepsPerPage;
+    updatePadWindow();
 
     mtPopups.show(0, "Sweep written");
 
@@ -1138,6 +1170,7 @@ void cDrumGridModule::cancelSweep()
 {
     sweepActive = false;
     page = cursorStep / kStepsPerPage;
+    updatePadWindow();
 
     refreshTitle();
     refreshGrid();

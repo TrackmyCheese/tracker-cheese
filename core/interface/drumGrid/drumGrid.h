@@ -8,10 +8,12 @@
 //
 // Opened with Shift + Pattern from the pattern editor. Pattern (tap) goes back.
 //
-// Pads (12 x 4):
-//   rows 1-2, columns 1-8  : the 16 steps of the current page
-//   row 3,    columns 1-8  : select track
-//   row 4,    columns 1-8  : mute / unmute track
+// Laid out like the pattern editor: tracks 1-8 left to right, steps going down.
+// Screen: 8 track columns x 16 step rows (one page). Up / Down = step, Left / Right = track.
+//
+// Pads (12 x 4) mirror the screen:
+//   columns 1-8            : tracks 1-8, the 4 rows are 4 steps (marked on screen by a bar)
+//   Shift + pad in 1-8     : mute / unmute that track
 //   columns 9-12           : 16 FX shortcuts (Shift: rows 1-2 pick page 1-8)
 //
 // Filter sweep: hold the first step, tap the last step, set FX / start / end, Apply.
@@ -28,8 +30,9 @@
 class cDrumGridModule : public ModuleBase
 {
   public:
-    static constexpr uint8_t kRows = strDrumGridData::kRows;
-    static constexpr uint8_t kStepsPerPage = strDrumGridData::kCols;
+    static constexpr uint8_t kTracks = strDrumGridData::kTracks;
+    static constexpr uint8_t kStepsPerPage = strDrumGridData::kSteps;
+    static constexpr uint8_t kPadRows = strDrumGridData::kPadRows;
     static constexpr uint8_t kMaxPages = 8;
     static constexpr uint8_t kShortcutCount = 16;
     static constexpr uint16_t kTapTimeMs = 300; // press shorter than this (no edits) = toggle off
@@ -72,8 +75,7 @@ class cDrumGridModule : public ModuleBase
     ~cDrumGridModule() {}
 
     //---------------------------------------------- input (fDrumGrid.cpp)
-    void onStepPad(uint8_t col, uint8_t state);
-    void onTrackPad(uint8_t track);
+    void onGridPad(uint8_t track, uint8_t padRow, uint8_t state);
     void onMutePad(uint8_t track);
     void onShortcutPad(uint8_t idx);
     void onPagePad(uint8_t page);
@@ -112,7 +114,9 @@ class cDrumGridModule : public ModuleBase
 
     uint8_t cursorTrack = 0;
     uint8_t cursorStep = 0;       // absolute step 0..127
-    int8_t heldCol = -1;          // column of the step pad being held, -1 = none
+    int8_t heldTrack = -1;        // track of the step pad being held, -1 = none
+    uint8_t heldStep = 0;         // step of the step pad being held
+    uint8_t padWindow = 0;        // first of the 4 steps the pads show (multiple of 4)
     bool editedWhileHeld = false; // a lock was changed while the step was held
     bool createdOnPress = false;  // the trig was placed by this press
     elapsedMillis heldTimer;
@@ -120,8 +124,8 @@ class cDrumGridModule : public ModuleBase
     uint8_t selectedParam = paramInstrument;
     int8_t pendingShortcutFx = -1; // fx type waiting for "which slot?" when both are full
 
-    uint8_t rowInstrument[kRows]{}; // instrument used for new trigs on each track
-    int8_t rowNote[kRows]{};        // note used for new trigs on each track
+    uint8_t rowInstrument[kTracks]{}; // instrument used for new trigs on each track
+    int8_t rowNote[kTracks]{};        // note used for new trigs on each track
 
     bool patternButtonHeld = false;
     bool knobUsedWithPattern = false;
@@ -152,6 +156,7 @@ class cDrumGridModule : public ModuleBase
     uint8_t pageCount();
     bool cursorHasTrig();
     void ensureCursorVisible();
+    bool updatePadWindow(); // returns true if the window moved
     void initRowDefaults();
     void placeTrig(uint8_t track, uint8_t step);
     void removeTrig(uint8_t track, uint8_t step);

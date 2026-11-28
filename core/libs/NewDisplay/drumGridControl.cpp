@@ -11,10 +11,12 @@ constexpr uint32_t kBlack = 0x000000;
 constexpr uint32_t kEmpty = 0x262626;     // empty step
 constexpr uint32_t kEmptyBeat = 0x3C3C3C; // empty step on a beat (1, 5, 9, 13)
 constexpr uint32_t kMuted = 0x7A7A7A;     // trig on a muted track / muted label
+constexpr uint32_t kDimText = 0x9A9A9A;   // step numbers
 
-constexpr uint16_t kLabelWidth = 80;  // row label column on the left
-constexpr uint16_t kPlayheadArea = 10; // strip under the grid for the playhead
-constexpr uint16_t kGap = 6;           // space between cells
+constexpr uint16_t kHeaderHeight = 20; // track labels across the top
+constexpr uint16_t kStepColWidth = 40; // step numbers down the left
+constexpr uint16_t kGapX = 6;
+constexpr uint16_t kGapY = 4;
 } // namespace
 
 cDrumGrid::cDrumGrid(strControlProperties* properties)
@@ -79,30 +81,44 @@ void cDrumGrid::update()
         return;
     }
 
-    const uint16_t pitchX = (width - kLabelWidth) / strDrumGridData::kCols;
-    const uint16_t pitchY = (height - kPlayheadArea) / strDrumGridData::kRows;
-    const uint16_t cellW = pitchX - kGap;
-    const uint16_t cellH = pitchY - kGap;
-    const uint16_t gridX = posX + kLabelWidth;
+    constexpr uint8_t T = strDrumGridData::kTracks;
+    constexpr uint8_t S = strDrumGridData::kSteps;
 
-    auto cellX = [&](uint8_t col) -> uint16_t { return gridX + col * pitchX; };
-    auto cellY = [&](uint8_t row) -> uint16_t { return posY + row * pitchY; };
+    const uint16_t pitchX = (width - kStepColWidth) / T;
+    const uint16_t pitchY = (height - kHeaderHeight) / S;
+    const uint16_t cellW = pitchX - kGapX;
+    const uint16_t cellH = pitchY - kGapY;
+    const uint16_t gridX = posX + kStepColWidth;
+    const uint16_t gridY = posY + kHeaderHeight;
 
-    // Row labels: track number + its instrument number.
-    for (uint8_t r = 0; r < strDrumGridData::kRows; r++)
+    auto cellX = [&](uint8_t track) -> uint16_t { return gridX + track * pitchX; };
+    auto cellY = [&](uint8_t row) -> uint16_t { return gridY + row * pitchY; };
+
+    // Track labels across the top: track number + its instrument number.
+    for (uint8_t t = 0; t < T; t++)
     {
-        API_COLOR(data->muted[r] ? kMuted : kWhite);
-        API_CMD_TEXT(posX + 4, cellY(r) + cellH / 2, textFont, OPT_CENTERY, data->rowLabels[r]);
+        API_COLOR(data->muted[t] ? kMuted : kWhite);
+        API_CMD_TEXT(cellX(t) + cellW / 2, posY + kHeaderHeight / 2 - 2, textFont, OPT_CENTER, data->trackLabels[t]);
+    }
+
+    // Step numbers down the left.
+    API_COLOR(kDimText);
+    for (uint8_t r = 0; r < S; r++)
+    {
+        if (data->stepLabels[r][0] != 0)
+        {
+            API_CMD_TEXT(gridX - 10, cellY(r) + cellH / 2, textFont, OPT_CENTERY | OPT_RIGHTX, data->stepLabels[r]);
+        }
     }
 
     // Cells. Only emit a colour change when it actually changes to keep the display list small.
     uint32_t lastColor = 0xFFFFFFFF;
     API_BEGIN(RECTS);
-    for (uint8_t r = 0; r < strDrumGridData::kRows; r++)
+    for (uint8_t r = 0; r < S; r++)
     {
-        for (uint8_t c = 0; c < strDrumGridData::kCols; c++)
+        for (uint8_t t = 0; t < T; t++)
         {
-            const uint8_t cell = data->cells[r][c];
+            const uint8_t cell = data->cells[r][t];
             if (cell == strDrumGridData::cellOutOfPattern)
             {
                 continue;
@@ -111,11 +127,11 @@ void cDrumGrid::update()
             uint32_t color;
             if (cell == strDrumGridData::cellEmpty)
             {
-                color = (c % 4 == 0) ? kEmptyBeat : kEmpty;
+                color = (r % 4 == 0) ? kEmptyBeat : kEmpty;
             }
             else
             {
-                color = data->muted[r] ? kMuted : kWhite;
+                color = data->muted[t] ? kMuted : kWhite;
             }
 
             if (color != lastColor)
@@ -124,66 +140,74 @@ void cDrumGrid::update()
                 lastColor = color;
             }
 
-            API_VERTEX2F(cellX(c), cellY(r));
-            API_VERTEX2F(cellX(c) + cellW, cellY(r) + cellH);
+            API_VERTEX2F(cellX(t), cellY(r));
+            API_VERTEX2F(cellX(t) + cellW, cellY(r) + cellH);
         }
     }
     API_END();
 
     // Black dot in the middle of trigs that carry locks.
     API_COLOR(kBlack);
-    API_POINT_SIZE((cellH / 5) * 16);
+    API_POINT_SIZE((cellH / 3) * 16);
     API_BEGIN(FTPOINTS);
-    for (uint8_t r = 0; r < strDrumGridData::kRows; r++)
+    for (uint8_t r = 0; r < S; r++)
     {
-        for (uint8_t c = 0; c < strDrumGridData::kCols; c++)
+        for (uint8_t t = 0; t < T; t++)
         {
-            if (data->cells[r][c] == strDrumGridData::cellLockedTrig)
+            if (data->cells[r][t] == strDrumGridData::cellLockedTrig)
             {
-                API_VERTEX2F(cellX(c) + cellW / 2, cellY(r) + cellH / 2);
+                API_VERTEX2F(cellX(t) + cellW / 2, cellY(r) + cellH / 2);
             }
         }
     }
     API_END();
 
-    // Playhead: a white bar under the playing column.
-    if (data->playCol >= 0 && data->playCol < strDrumGridData::kCols)
+    API_COLOR(kWhite);
+
+    // Playhead: a white marker at the left of the playing row.
+    if (data->playRow >= 0 && data->playRow < S)
     {
-        API_COLOR(kWhite);
         API_BEGIN(RECTS);
-        const uint16_t barY = posY + strDrumGridData::kRows * pitchY;
-        API_VERTEX2F(cellX(data->playCol), barY);
-        API_VERTEX2F(cellX(data->playCol) + cellW, barY + 4);
+        API_VERTEX2F(gridX - 6, cellY(data->playRow));
+        API_VERTEX2F(gridX - 2, cellY(data->playRow) + cellH);
         API_END();
     }
 
-    // Sweep range: a white bracket under the track's row from the first to the last step.
-    if (data->sweepRow >= 0 && data->sweepFromCol >= 0 && data->sweepToCol >= data->sweepFromCol)
+    // The 4 rows the pads are showing: a bar down the far left edge.
+    if (data->padWindowRow >= 0 && data->padWindowRow < S)
     {
-        const int16_t x0 = cellX(data->sweepFromCol);
-        const int16_t x1 = cellX(data->sweepToCol) + cellW;
-        const int16_t yb = cellY(data->sweepRow) + cellH + 2;
+        const uint8_t lastRow =
+          (data->padWindowRow + strDrumGridData::kPadRows - 1 < S) ? data->padWindowRow + strDrumGridData::kPadRows - 1 : S - 1;
+        API_BEGIN(RECTS);
+        API_VERTEX2F(posX, cellY(data->padWindowRow));
+        API_VERTEX2F(posX + 3, cellY(lastRow) + cellH);
+        API_END();
+    }
 
-        API_COLOR(kWhite);
+    // Sweep range: a white bracket down the left side of the track's column.
+    if (data->sweepTrack >= 0 && data->sweepFromRow >= 0 && data->sweepToRow >= data->sweepFromRow)
+    {
+        const int16_t xb = cellX(data->sweepTrack) - 3;
+        const int16_t y0 = cellY(data->sweepFromRow);
+        const int16_t y1 = cellY(data->sweepToRow) + cellH;
+
         API_LINE_WIDTH(16);
         API_BEGIN(LINE_STRIP);
-        API_VERTEX2F(x0, data->sweepOpenLeft ? yb : yb - 6);
-        API_VERTEX2F(x0, yb);
-        API_VERTEX2F(x1, yb);
-        API_VERTEX2F(x1, data->sweepOpenRight ? yb : yb - 6);
+        API_VERTEX2F(data->sweepOpenTop ? xb : xb + 8, y0);
+        API_VERTEX2F(xb, y0);
+        API_VERTEX2F(xb, y1);
+        API_VERTEX2F(data->sweepOpenBottom ? xb : xb + 8, y1);
         API_END();
     }
 
     // Cursor / held step: white outline around the cell, thicker while held.
-    if (data->cursorRow >= 0 && data->cursorCol >= 0 && data->cursorRow < strDrumGridData::kRows &&
-        data->cursorCol < strDrumGridData::kCols)
+    if (data->cursorTrack >= 0 && data->cursorRow >= 0 && data->cursorTrack < T && data->cursorRow < S)
     {
-        const int16_t x0 = cellX(data->cursorCol) - 3;
-        const int16_t y0 = cellY(data->cursorRow) - 3;
-        const int16_t x1 = cellX(data->cursorCol) + cellW + 3;
-        const int16_t y1 = cellY(data->cursorRow) + cellH + 3;
+        const int16_t x0 = cellX(data->cursorTrack) - 2;
+        const int16_t y0 = cellY(data->cursorRow) - 2;
+        const int16_t x1 = cellX(data->cursorTrack) + cellW + 2;
+        const int16_t y1 = cellY(data->cursorRow) + cellH + 2;
 
-        API_COLOR(kWhite);
         API_LINE_WIDTH(data->cursorHeld ? 24 : 12);
         API_BEGIN(LINE_STRIP);
         API_VERTEX2F(x0, y0);
