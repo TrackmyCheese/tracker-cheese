@@ -324,14 +324,30 @@ void cDrumGridModule::ensureCursorVisible()
 }
 
 // Each track's default instrument and note come from its first trig in the pattern,
-// so new trigs match what is already there. Empty tracks get instrument = track number.
+// so new trigs match what is already there.
 void cDrumGridModule::initRowDefaults()
 {
     const uint8_t len = patternLength();
+
+    // Empty tracks start on an instrument that actually has a sample loaded: the last one
+    // used, otherwise the first loaded one. (Instrument = track number could be empty = silent.)
+    uint8_t defaultInstrument = mtProject.values.lastUsedInstrument;
+    if (defaultInstrument >= kSampleInstrumentsCount || !mtProject.instrument[defaultInstrument].isActive)
+    {
+        for (uint8_t i = 0; i < kSampleInstrumentsCount; i++)
+        {
+            if (mtProject.instrument[i].isActive)
+            {
+                defaultInstrument = i;
+                break;
+            }
+        }
+    }
     for (uint8_t t = 0; t < kRows; t++)
     {
-        rowInstrument[t] = t;
-        rowNote[t] = isBeatSliceInstrument(t) ? FIRST_BEAT_SLICE_NOTE : (int8_t)Sequencer::STEP_NOTE_DEFAULT;
+        rowInstrument[t] = defaultInstrument;
+        rowNote[t] = isBeatSliceInstrument(defaultInstrument) ? FIRST_BEAT_SLICE_NOTE
+                                                              : (int8_t)Sequencer::STEP_NOTE_DEFAULT;
 
         for (uint8_t s = 0; s < len; s++)
         {
