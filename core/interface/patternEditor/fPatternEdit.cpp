@@ -2908,6 +2908,13 @@ static void functPattern(uint8_t state)
         }
 
         PTE->cancelPopups();
+
+        // Shift + Pattern opens the Drum Grid view of this pattern.
+        if (PTE->buttons->isButtonPressed(interfaceButtonShift) && !sequencer.isRec())
+        {
+            PTE->eventFunct(eventActivateDrumGrid, PTE, 0, 0);
+            return;
+        }
     }
     else if (state == buttonRelease && PTE->patternButtonReleaseActive)
     {

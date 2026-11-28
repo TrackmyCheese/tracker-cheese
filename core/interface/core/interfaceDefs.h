@@ -273,6 +273,8 @@ enum interfaceEvents
 
     eventActivateTestingProcedure,
 
+    eventActivateDrumGrid,
+
     interfaceEventsCount
 };
 

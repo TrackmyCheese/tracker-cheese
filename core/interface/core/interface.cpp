@@ -11,6 +11,7 @@
 
 #include "fileBrowser/GlobalFileBrowser.h"
 #include "fileManager/FileManagerModule.h"
+#include "drumGrid/drumGrid.h"
 #include "infoViewer/infoViewer.h"
 #include "instrumentEditor/instrumentEditor.h"
 #include "masterParams/masterParams.h"
@@ -55,7 +56,7 @@ extern uint8_t isAudioOutMuted();
 //=======================================================================
 //=======================================================================
 
-const uint8_t Interface::modulesCount = 14;
+const uint8_t Interface::modulesCount = 15;
 const hModule Interface::modules[modulesCount] = {
     &projectEditor,    // 0
     &sampleImporter,   // 1
@@ -71,6 +72,7 @@ const hModule Interface::modules[modulesCount] = {
     &globalFileBrowser, // 11
     &masterParams,      // 12
     &fileManagerModule, // 13
+    &drumGrid,          // 14
 };
 
 const uint8_t Interface::modulesButtonsCount = 11;
@@ -680,6 +682,13 @@ void interfaceEnvents(uint8_t event, void* param1, void* param2, void* param3)
         }
         case eventActivateGameModule:
         {
+            break;
+        }
+        case eventActivateDrumGrid:
+        {
+            // param1 = handle to the module that is closing
+            mtInterface.deactivateModule((hModule)param1);
+            mtInterface.activateModule(&drumGrid, 0);
             break;
         }
         case eventActivateInfoViewer:

@@ -11,6 +11,7 @@
 #include "batteryControl.h"
 #include "boxMenuControl.h"
 #include "commonControls.h"
+#include "drumGridControl.h"
 #include "gridEditorControl.h"
 #include "horizontalBarControl.h"
 #include "horizotnalTrackerControl.h"
