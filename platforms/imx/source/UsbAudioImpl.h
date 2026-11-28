@@ -10,7 +10,6 @@ class UsbAudioImpl : public UsbAudio
     virtual void fillChannelData(void* samples, int count, int channel) override;
     virtual void finishFillData() override;
     virtual bool isOutputActive() const override;
-    virtual bool isInputActive() const override;
 };
 
 #endif /* USBAUDIOIMPL_H_ */
