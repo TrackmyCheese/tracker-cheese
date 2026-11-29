@@ -12,7 +12,6 @@ struct strDrumGridData
 {
     static constexpr uint8_t kTracks = 8;  // columns
     static constexpr uint8_t kSteps = 16;  // rows on one screen page
-    static constexpr uint8_t kPadRows = 4; // steps the pads show at a time
 
     enum enCell : uint8_t
     {
@@ -28,7 +27,7 @@ struct strDrumGridData
     char stepLabels[kSteps][4]{};
 
     int8_t playRow = -1;      // playhead row on this page, -1 = not on this page
-    int8_t padWindowRow = -1; // first of the 4 rows the pads show, -1 = not on this page
+    int8_t selectedTrack = -1; // track the pads are editing: its label is shown inverted
     int8_t cursorTrack = -1;  // selected / held step
     int8_t cursorRow = -1;
     uint8_t cursorHeld = 0; // 1 while the step pad is physically held

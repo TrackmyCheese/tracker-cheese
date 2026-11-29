@@ -61,14 +61,19 @@ static void functPads(uint8_t pad, uint8_t state, int16_t velo)
 
     if (col < 8)
     {
-        // Columns 1-8 are tracks 1-8; the 4 rows are 4 steps. Shift + pad mutes the track.
-        if (DG->buttons->isButtonPressed(interfaceButtonShift) && DG->heldTrack < 0 && !DG->sweepActive)
+        switch (row)
         {
-            if (state == buttonPress)
-                DG->onMutePad(col);
-            return;
+            case 0: DG->onStepPad(col, state); break;     // steps 1-8
+            case 1: DG->onStepPad(col + 8, state); break; // steps 9-16
+            case 2:
+                if (state == buttonPress)
+                    DG->onTrackPad(col);
+                break;
+            case 3:
+                if (state == buttonPress)
+                    DG->onMutePad(col);
+                break;
         }
-        DG->onGridPad(col, row, state);
         return;
     }
 
@@ -321,29 +326,9 @@ void cDrumGridModule::ensureCursorVisible()
     updatePadWindow();
 }
 
-// The pads show 4 steps of all 8 tracks. While playing with Follow on they follow the
-// playhead (like the screen page); otherwise they show the 4 steps around the cursor.
 bool cDrumGridModule::updatePadWindow()
 {
-    if (heldTrack >= 0)
-    {
-        return false; // never move the pads out from under a held finger
-    }
-
-    uint8_t start;
-    if (followPlayhead && lastPlayPos >= 0 && !sweepActive)
-        start = (lastPlayPos / kPadRows) * kPadRows;
-    else if (sweepActive)
-        start = (sweepEnd / kPadRows) * kPadRows;
-    else
-        start = (cursorStep / kPadRows) * kPadRows;
-
-    if (start == padWindow)
-    {
-        return false;
-    }
-    padWindow = start;
-    return true;
+    return false; // the step pads always show the current page of the selected track
 }
 
 // Each track's default instrument and note come from its first trig in the pattern,
@@ -451,29 +436,28 @@ void cDrumGridModule::switchToPatternEditor()
 // Input handling
 //=============================================================================================
 
-void cDrumGridModule::onGridPad(uint8_t track, uint8_t padRow, uint8_t state)
+void cDrumGridModule::onStepPad(uint8_t col, uint8_t state)
 {
-    const uint8_t step = padWindow + padRow;
+    const uint8_t step = page * kStepsPerPage + col;
+    const uint8_t track = cursorTrack;
 
     if (state == buttonPress)
     {
-        if (step >= patternLength() || track >= kTracks)
+        if (step >= patternLength())
         {
             return; // ignore pads past the pattern end
         }
 
         if (sweepActive)
         {
-            // While setting up a sweep, a pad in the sweep's track moves its end.
-            if (track == cursorTrack)
-                setSweepEnd(step);
+            setSweepEnd(step); // while setting up a sweep, a step pad moves its end
             return;
         }
 
         if (heldTrack >= 0)
         {
-            // Holding one step and tapping another in the same track starts a sweep between them.
-            if (track == heldTrack && step != heldStep)
+            // Holding one step and tapping another starts a sweep between them.
+            if (step != heldStep)
             {
                 editedWhileHeld = true; // keep the held trig when it's released
                 startSweep(cursorStep, step);
@@ -481,8 +465,6 @@ void cDrumGridModule::onGridPad(uint8_t track, uint8_t padRow, uint8_t state)
             return;
         }
 
-        const bool trackChanged = (track != cursorTrack);
-        cursorTrack = track;
         cursorStep = step;
         heldTrack = track;
         heldStep = step;
@@ -497,20 +479,10 @@ void cDrumGridModule::onGridPad(uint8_t track, uint8_t padRow, uint8_t state)
             createdOnPress = true;
         }
         previewStep(track, step);
-
-        if (page != step / kStepsPerPage)
-        {
-            page = step / kStepsPerPage;
-            refreshTitle();
-        }
-        if (trackChanged)
-        {
-            lightUpPadBoard();
-        }
     }
     else if (state == buttonRelease)
     {
-        if ((int8_t)track != heldTrack || step != heldStep)
+        if (heldTrack < 0 || step != heldStep)
         {
             return;
         }
@@ -521,16 +493,24 @@ void cDrumGridModule::onGridPad(uint8_t track, uint8_t padRow, uint8_t state)
         {
             removeTrig(track, step);
         }
-
-        if (updatePadWindow())
-        {
-            lightUpPadBoard();
-        }
     }
 
     refreshGrid();
     refreshLabels();
     refreshStepPadLights();
+}
+
+void cDrumGridModule::onTrackPad(uint8_t track)
+{
+    if (heldTrack >= 0 || sweepActive || track >= kTracks)
+    {
+        return; // don't jump tracks while a step is held or a sweep is being set up
+    }
+    cursorTrack = track;
+    pendingShortcutFx = -1;
+    refreshGrid();
+    refreshLabels();
+    lightUpPadBoard();
 }
 
 void cDrumGridModule::onMutePad(uint8_t track)

@@ -94,10 +94,23 @@ void cDrumGrid::update()
     auto cellX = [&](uint8_t track) -> uint16_t { return gridX + track * pitchX; };
     auto cellY = [&](uint8_t row) -> uint16_t { return gridY + row * pitchY; };
 
+    // Selected track (the one the pads edit): white box behind its label.
+    if (data->selectedTrack >= 0 && data->selectedTrack < T)
+    {
+        API_COLOR(kWhite);
+        API_BEGIN(RECTS);
+        API_VERTEX2F(cellX(data->selectedTrack), posY);
+        API_VERTEX2F(cellX(data->selectedTrack) + cellW, posY + kHeaderHeight - 4);
+        API_END();
+    }
+
     // Track labels across the top: track number + its instrument number.
     for (uint8_t t = 0; t < T; t++)
     {
-        API_COLOR(data->muted[t] ? kMuted : kWhite);
+        if (t == data->selectedTrack)
+            API_COLOR(kBlack);
+        else
+            API_COLOR(data->muted[t] ? kMuted : kWhite);
         API_CMD_TEXT(cellX(t) + cellW / 2, posY + kHeaderHeight / 2 - 2, textFont, OPT_CENTER, data->trackLabels[t]);
     }
 
@@ -170,17 +183,6 @@ void cDrumGrid::update()
         API_BEGIN(RECTS);
         API_VERTEX2F(gridX - 6, cellY(data->playRow));
         API_VERTEX2F(gridX - 2, cellY(data->playRow) + cellH);
-        API_END();
-    }
-
-    // The 4 rows the pads are showing: a bar down the far left edge.
-    if (data->padWindowRow >= 0 && data->padWindowRow < S)
-    {
-        const uint8_t lastRow =
-          (data->padWindowRow + strDrumGridData::kPadRows - 1 < S) ? data->padWindowRow + strDrumGridData::kPadRows - 1 : S - 1;
-        API_BEGIN(RECTS);
-        API_VERTEX2F(posX, cellY(data->padWindowRow));
-        API_VERTEX2F(posX + 3, cellY(lastRow) + cellH);
         API_END();
     }
 

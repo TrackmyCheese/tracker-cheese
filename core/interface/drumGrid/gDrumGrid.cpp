@@ -150,7 +150,7 @@ void cDrumGridModule::refreshGrid()
     }
 
     gridData.playRow = (lastPlayPos >= 0 && lastPlayPos / kStepsPerPage == page) ? lastPlayPos % kStepsPerPage : -1;
-    gridData.padWindowRow = (padWindow / kStepsPerPage == page) ? padWindow % kStepsPerPage : -1;
+    gridData.selectedTrack = cursorTrack;
 
     const uint8_t outlinedStep = sweepActive ? sweepEnd : cursorStep;
     if (outlinedStep / kStepsPerPage == page)
@@ -328,50 +328,46 @@ void cDrumGridModule::refreshLabels()
 
 void cDrumGridModule::refreshStepPadLights()
 {
-    // Pads columns 1-8 = tracks, rows = the 4 steps from padWindow down: same as the screen.
+    // Rows 1-2: the 16 steps of the selected track on this page (lit = hit, bright = playhead / cursor).
     const uint8_t len = patternLength();
-    const bool shift = shiftLabelsShown && !sweepActive;
+    const int8_t playCol = (lastPlayPos >= 0 && lastPlayPos / kStepsPerPage == page) ? lastPlayPos % kStepsPerPage : -1;
+    const uint8_t markedStep = sweepActive ? sweepEnd : cursorStep;
+    const int8_t cursorCol = (markedStep / kStepsPerPage == page) ? markedStep % kStepsPerPage : -1;
 
-    for (uint8_t r = 0; r < kPadRows; r++)
+    for (uint8_t c = 0; c < kStepsPerPage; c++)
     {
-        const uint8_t stepIdx = padWindow + r;
-        const bool playRow = (lastPlayPos >= 0 && lastPlayPos == stepIdx);
+        const uint8_t pad = (c < 8) ? c : 12 + (c - 8);
+        const uint8_t stepIdx = page * kStepsPerPage + c;
 
-        for (uint8_t t = 0; t < kTracks; t++)
+        const bool trig = stepIdx < len && sequencer.getPatternToUI()->track[cursorTrack].step[stepIdx].note >= 0;
+        if (trig)
+            padsBacklight.setBackLayer(1, mtConfig.values.padsLightBack, pad);
+        else
+            padsBacklight.setBackLayer(0, 0, pad);
+
+        if (stepIdx < len && (c == playCol || c == cursorCol))
+            padsBacklight.setFrontLayer(1, mtConfig.values.padsLightFront, pad);
+        else
+            padsBacklight.setFrontLayer(0, 0, pad);
+    }
+
+    // Row 3: track select (bright = selected). Row 4: lit = playing, dark = muted.
+    for (uint8_t t = 0; t < kTracks; t++)
+    {
+        if (t >= getProjectMaxTracks())
         {
-            const uint8_t pad = r * 12 + t;
-
-            if (stepIdx >= len)
-            {
-                padsBacklight.setBackLayer(0, 0, pad);
-                padsBacklight.setFrontLayer(0, 0, pad);
-                continue;
-            }
-
-            if (shift)
-            {
-                // Shift: lit columns = tracks playing, dark = muted (Shift + pad toggles).
-                if (!mtProject.values.trackMute[t])
-                    padsBacklight.setBackLayer(1, mtConfig.values.padsLightBack, pad);
-                else
-                    padsBacklight.setBackLayer(0, 0, pad);
-                padsBacklight.setFrontLayer(0, 0, pad);
-                continue;
-            }
-
-            const bool trig = sequencer.getPatternToUI()->track[t].step[stepIdx].note >= 0;
-            if (trig)
-                padsBacklight.setBackLayer(
-                  1, mtProject.values.trackMute[t] ? mtConfig.values.padsLightBackDim : mtConfig.values.padsLightBack, pad);
-            else
-                padsBacklight.setBackLayer(0, 0, pad);
-
-            const bool cursorHere = (t == cursorTrack && stepIdx == (sweepActive ? sweepEnd : cursorStep));
-            if (playRow || cursorHere)
-                padsBacklight.setFrontLayer(1, mtConfig.values.padsLightFront, pad);
-            else
-                padsBacklight.setFrontLayer(0, 0, pad);
+            continue;
         }
+        padsBacklight.setBackLayer(1, mtConfig.values.padsLightBackDim, 24 + t);
+        if (t == cursorTrack)
+            padsBacklight.setFrontLayer(1, mtConfig.values.padsLightFront, 24 + t);
+        else
+            padsBacklight.setFrontLayer(0, 0, 24 + t);
+
+        if (!mtProject.values.trackMute[t])
+            padsBacklight.setBackLayer(1, mtConfig.values.padsLightBack, 36 + t);
+        else
+            padsBacklight.setBackLayer(0, 0, 36 + t);
     }
 }
 
