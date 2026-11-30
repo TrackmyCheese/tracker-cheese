@@ -35,7 +35,7 @@ class cDrumGridModule : public ModuleBase
     static constexpr uint8_t kStepsPerPage = strDrumGridData::kSteps;
     static constexpr uint8_t kMaxPages = 8;
     static constexpr uint8_t kShortcutCount = 16;
-    static constexpr uint16_t kTapTimeMs = 300; // press shorter than this (no edits) = toggle off
+    static constexpr uint16_t kTapTimeMs = 800; // released sooner than this with nothing edited = remove the hit
 
     // What the knob edits on the selected step. Matches the 8 buttons under the screen.
     enum enParam : uint8_t
