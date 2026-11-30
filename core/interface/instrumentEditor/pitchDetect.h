@@ -24,4 +24,19 @@ constexpr uint8_t kPitchDetectMinClarity = 75;
 
 PitchDetectResult detectInstrumentPitch(uint8_t instrumentIdx);
 
+// Tempo of a trimmed loop (breakbeat repitch). The loop is taken between the instrument's
+// start and end points and assumed to be whole beats long; where the hits fall (onset
+// autocorrelation, wrapping round like a loop) picks how many beats.
+struct TempoDetectResult
+{
+    bool found = false;
+    float seconds = 0.0f;      // loop length as heard at Tune 0 (includes tuneResample)
+    float hitsBpm = 0.0f;      // tempo suggested by where the hits fall, 0 if not analysed
+    uint8_t confidence = 0;    // 0-100 %, how steady the hits are
+    bool lengthOnly = false;   // sample is streamed / very long: worked out from length only
+    const char* reason = nullptr;
+};
+
+TempoDetectResult detectInstrumentTempo(uint8_t instrumentIdx);
+
 #endif /* INTERFACE_INSTRUMENTEDITOR_PITCHDETECT_H_ */

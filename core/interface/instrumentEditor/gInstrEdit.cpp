@@ -724,7 +724,7 @@ void cInstrumentEditor::showEffectScreen()
     // Detect pitch: only for sample instruments.
     const bool sampleInstr = mtProject.values.lastUsedInstrument < kSampleInstrumentsCount;
     display.setControlText(label[5], sampleInstr ? "Detect" : "");
-    display.setControlText2(label[5], sampleInstr ? "pitch" : "");
+    display.setControlText2(label[5], sampleInstr ? "Pitch/Tempo" : "");
     display.setControlText(label[6], "Save .pti");
     display.setControlText2(label[6], "");
     display.setControlText(label[7], "Back");

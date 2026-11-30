@@ -217,3 +217,164 @@ PitchDetectResult detectInstrumentPitch(uint8_t instrumentIdx)
     result.found = true;
     return result;
 }
+
+//==============================================================================================
+// Tempo (breakbeat repitch)
+//==============================================================================================
+
+namespace
+{
+constexpr uint32_t kHopFrames = 441;           // 10 ms onset frames
+constexpr int kMaxHops = 4096;                 // up to ~41 s of loop analysed
+constexpr float kMinBpm = 70.0f;               // quarter-note search range for the hits
+constexpr float kMaxBpm = 180.0f;
+constexpr float kMinTempoConfidence = 0.20f;   // weaker than this = no steady pulse
+
+__NOINIT(EXTERNAL_RAM) float onsetBuf[kMaxHops];
+} // namespace
+
+TempoDetectResult detectInstrumentTempo(uint8_t instrumentIdx)
+{
+    TempoDetectResult result;
+
+    if (instrumentIdx >= kSampleInstrumentsCount)
+    {
+        result.reason = "Not a sample instrument";
+        return result;
+    }
+
+    const strInstrument& instr = mtProject.instrument[instrumentIdx];
+    const strSampleMemory& mem = mtProject.sampleMemory[instrumentIdx];
+    const int16_t* left = mem.address[strSampleMemory::kLeft];
+    const int16_t* right = mem.isStereo ? mem.address[strSampleMemory::kRight] : nullptr;
+
+    if (!instr.isActive || left == nullptr || instr.sample.length == 0)
+    {
+        result.reason = "No sample loaded";
+        return result;
+    }
+
+    const uint32_t len = instr.sample.length;
+    const uint32_t startFrame = (uint32_t)(((uint64_t)instr.startPoint * len) / MAX_16BIT);
+    uint32_t endFrame = (uint32_t)(((uint64_t)instr.endPoint * len) / MAX_16BIT);
+    if (endFrame > len)
+        endFrame = len;
+    if (endFrame <= startFrame + kHopFrames * 20)
+    {
+        result.reason = "Loop too short";
+        return result;
+    }
+
+    const uint32_t loopFrames = endFrame - startFrame;
+    // tuneResample changes playback speed, so the loop is heard shorter / longer.
+    result.seconds = ((float)loopFrames / kSampleRate) / powf(2.0f, (float)instr.tuneResample / 12.0f);
+    result.found = true;
+
+    // Where the hits fall: only possible when the whole loop is in RAM.
+    const uint32_t framesInRam = mem.isStreamed ? mem.preCacheFrames : len;
+    int hops = (int)(loopFrames / kHopFrames);
+    if (endFrame > framesInRam || hops > kMaxHops)
+    {
+        result.lengthOnly = true;
+        return result;
+    }
+
+    // Onset strength: rise in energy from one 10 ms frame to the next.
+    float prev = 0.0f;
+    double mean = 0.0;
+    for (int h = 0; h < hops; h++)
+    {
+        const uint32_t f0 = startFrame + (uint32_t)h * kHopFrames;
+        float e = 0.0f;
+        for (uint32_t f = f0; f < f0 + kHopFrames; f++)
+        {
+            float v = fabsf((float)left[f]);
+            if (right != nullptr)
+                v = 0.5f * (v + fabsf((float)right[f]));
+            e += v;
+        }
+        e = logf(1.0f + e / kHopFrames);
+        const float flux = (h > 0 && e > prev) ? e - prev : 0.0f;
+        prev = e;
+        onsetBuf[h] = flux;
+        mean += flux;
+    }
+    mean /= hops;
+    for (int h = 0; h < hops; h++)
+        onsetBuf[h] -= (float)mean;
+
+    // Circular autocorrelation (the loop wraps round), over the quarter-note range.
+    auto ac = [&](int lag) -> float {
+        float sum = 0.0f;
+        for (int h = 0; h < hops; h++)
+            sum += onsetBuf[h] * onsetBuf[(h + lag) % hops];
+        return sum;
+    };
+
+    const float ac0 = ac(0);
+    if (ac0 <= 0.0f)
+    {
+        result.found = false;
+        result.reason = "No steady tempo found";
+        return result;
+    }
+
+    const float hopsPerSec = kSampleRate / (float)kHopFrames;
+
+    // Strongest pulse anywhere in the 60-200 BPM range (for comparison).
+    const int lagMin = (int)(hopsPerSec * 60.0f / 200.0f);
+    const int lagMax = (int)(hopsPerSec * 60.0f / 60.0f) + 1;
+    float peak = 0.0f;
+    for (int lag = lagMin; lag <= lagMax && lag < hops / 2; lag++)
+    {
+        const float v = ac(lag);
+        peak = v > peak ? v : peak;
+    }
+
+    // The loop is assumed to be whole beats: test beat lengths that divide it evenly and
+    // keep the one the hits agree with best (within kMinBpm..kMaxBpm).
+    float bestScore = -1e30f;
+    float bestBeats = 0.0f;
+    static const int kBeatChoices[] = { 2, 4, 8, 16, 32, 64 }; // breaks are whole bars
+    for (int beats : kBeatChoices)
+    {
+        const float bpm = beats * 60.0f / result.seconds;
+        if (bpm < kMinBpm || bpm >= kMaxBpm)
+            continue;
+        const float lag = (float)hops / (float)beats;
+        const int l0 = (int)lag;
+        const float frac = lag - (float)l0;
+        const float v = ac(l0) * (1.0f - frac) + ac(l0 + 1) * frac;
+        if (v > bestScore)
+        {
+            bestScore = v;
+            bestBeats = (float)beats;
+        }
+    }
+
+    if (bestBeats <= 0.0f || peak <= 0.0f)
+    {
+        result.found = false;
+        result.reason = "No steady tempo found";
+        return result;
+    }
+
+    const float confidence = bestScore / ac0;
+    // How well the loop length lines up with the hits: if the loop is not trimmed on the
+    // beat, the best whole-beat division scores well below the strongest pulse.
+    const float lineUp = bestScore / peak;
+    result.confidence = (uint8_t)(confidence < 0.0f ? 0 : (confidence > 1.0f ? 100 : confidence * 100.0f + 0.5f));
+    result.hitsBpm = bestBeats * 60.0f / result.seconds;
+
+    if (confidence < kMinTempoConfidence && peak / ac0 < kMinTempoConfidence)
+    {
+        result.found = false;
+        result.reason = "No steady tempo found";
+    }
+    else if (confidence < kMinTempoConfidence || lineUp < 0.75f)
+    {
+        result.found = false;
+        result.reason = "Loop not on the beat - check the trim";
+    }
+    return result;
+}

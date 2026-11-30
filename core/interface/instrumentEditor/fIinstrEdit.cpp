@@ -65,8 +65,8 @@ static void functEffectSavePti();
 static void functEffectBack();
 static void functEffectDetectPitch();
 
-// Detect pitch (Shift + Tune on Params, or "Detect pitch" on the More page)
-static void pitchDetectOpen(bool fromMore);
+// Detect (Shift + Tune = pitch, Shift + Finetune = tempo on Params, or "Detect" on More)
+static void pitchDetectOpen(bool fromMore, uint8_t mode);
 static void pitchDetectAbort();
 
 void changeParamsVelocity(int16_t value);
@@ -580,11 +580,12 @@ void cInstrumentEditor::changeParamValue(int value, ValueChangeSource source)
 
 static void functSelectParams(uint8_t button, uint8_t state)
 {
-    // Shift + Tune: detect the sample's pitch and offer to set Tune / Finetune.
-    if (IE->mode == mtInstEditModeParams && button == 2 && state == buttonPress &&
+    // Shift + Tune: detect the sample's pitch. Shift + Finetune: detect a loop's tempo
+    // (breakbeat repitch). Both only offer to set Tune / Finetune.
+    if (IE->mode == mtInstEditModeParams && (button == 2 || button == 3) && state == buttonPress &&
         IE->buttons->isButtonPressed(interfaceButtonShift))
     {
-        pitchDetectOpen(false);
+        pitchDetectOpen(false, button == 2 ? 0 : 1);
         return;
     }
 
@@ -3687,36 +3688,69 @@ void cInstrumentEditor::setPlayButtonAction()
 }
 
 //==============================================================================================================
-// Detect pitch
+// Detect: pitch (tune a sound to a key / note) and tempo (repitch a break to the song tempo)
 //
 // Nothing changes until the user presses Apply. Only Tune and Finetune are set; the sample
-// itself is never touched. Unclear sounds (breaks, snares, hats) get "No clear pitch".
+// itself is never touched. Unclear sounds get "No clear pitch" / "No steady tempo found".
 //==============================================================================================================
 
 namespace
 {
 const char* const kPitchClassNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+const uint8_t kTempoBeats[] = { 2, 4, 8, 16, 32, 64 };
+constexpr uint8_t kTempoBeatsCount = sizeof(kTempoBeats) / sizeof(kTempoBeats[0]);
 
-struct PitchDetectState
+enum : uint8_t
+{
+    modePitch = 0,
+    modeTempo = 1,
+};
+
+struct DetectState
 {
     bool active = false;
     bool fromMore = false;
-    PitchDetectResult result;
+    uint8_t mode = modePitch;
+    uint8_t selected = 0; // button the knob edits: 0 = Mode, 1, 2
+
+    // pitch
+    bool pitchRun = false;
+    PitchDetectResult pitch;
     uint8_t targetMode = 0; // 0 = nearest note in the project key, 1 = a chosen note
-    uint8_t notePc = 0;     // chosen note (pitch class) for targetMode 1
-    uint8_t selected = 0;   // which button the knob edits: 0 = Target, 1 = Key / Note
+    uint8_t notePc = 0;
     int targetNote = 0;
+
+    // tempo
+    bool tempoRun = false;
+    TempoDetectResult tempo;
+    uint8_t beatsIdx = 2;
+    float loopBpm = 0.0f;
+    float semitones = 0.0f;
+    bool inRange = false;
+
+    // result
+    bool canApply = false;
     int8_t newTune = 0;
     int8_t newFineTune = 0;
-    char line1[48];
-    char line2[48];
-    char value0[12];
+
+    char line1[56];
+    char line2[56];
+    char value0[8];
     char value1[20];
+    char value2[20];
 } pd;
 
-void pitchDetectCompute()
+void setTuneFromSemitones(float semis)
 {
-    const float p = pd.result.note;
+    int tune = (int)lroundf(semis);
+    int fine = (int)lroundf((semis - (float)tune) * 100.0f);
+    pd.newTune = clamp<int>(tune, MIN_INSTRUMENT_TUNE, MAX_INSTRUMENT_TUNE);
+    pd.newFineTune = clamp<int>(fine, MIN_INSTRUMENT_FINETUNE, MAX_INSTRUMENT_FINETUNE);
+}
+
+void computePitch()
+{
+    const float p = pd.pitch.note;
     const int rounded = (int)lroundf(p);
 
     if (pd.targetMode == 0)
@@ -3742,17 +3776,55 @@ void pitchDetectCompute()
     }
     else
     {
-        // The chosen note in whichever octave is closest.
         pd.targetNote = pd.notePc + 12 * (int)lroundf((p - pd.notePc) / 12.0f);
     }
 
-    const float shift = (float)pd.targetNote - p;
-    int tune = (int)lroundf(shift);
-    int fine = (int)lroundf((shift - (float)tune) * 100.0f);
-    tune = clamp<int>(tune, MIN_INSTRUMENT_TUNE, MAX_INSTRUMENT_TUNE);
-    fine = clamp<int>(fine, MIN_INSTRUMENT_FINETUNE, MAX_INSTRUMENT_FINETUNE);
-    pd.newTune = tune;
-    pd.newFineTune = fine;
+    setTuneFromSemitones((float)pd.targetNote - p);
+    pd.canApply = true;
+}
+
+void computeTempo()
+{
+    const float song = mtProject.values.globalTempo;
+    pd.loopBpm = kTempoBeats[pd.beatsIdx] * 60.0f / pd.tempo.seconds;
+    pd.semitones = 12.0f * log2f(song / pd.loopBpm);
+    pd.inRange = fabsf(pd.semitones) <= (float)MAX_INSTRUMENT_TUNE;
+    pd.canApply = pd.inRange;
+    if (pd.inRange)
+        setTuneFromSemitones(pd.semitones);
+}
+
+void runDetectionIfNeeded()
+{
+    const uint8_t instr = mtProject.values.lastUsedInstrument;
+
+    if (pd.mode == modePitch && !pd.pitchRun)
+    {
+        pd.pitch = detectInstrumentPitch(instr);
+        pd.pitchRun = true;
+        if (pd.pitch.found)
+            pd.notePc = (uint8_t)((((int)lroundf(pd.pitch.note)) % 12 + 12) % 12);
+    }
+    else if (pd.mode == modeTempo && !pd.tempoRun)
+    {
+        pd.tempo = detectInstrumentTempo(instr);
+        pd.tempoRun = true;
+
+        // Start on the beat count the hits agree with, or (length only) the one that lands
+        // in a normal 85-170 BPM range.
+        pd.beatsIdx = 2;
+        for (uint8_t i = 0; i < kTempoBeatsCount; i++)
+        {
+            const float bpm = kTempoBeats[i] * 60.0f / (pd.tempo.seconds > 0.0f ? pd.tempo.seconds : 1.0f);
+            const bool match = pd.tempo.hitsBpm > 0.0f ? fabsf(bpm - pd.tempo.hitsBpm) < 1.0f
+                                                       : (bpm >= 85.0f && bpm < 170.0f);
+            if (match)
+            {
+                pd.beatsIdx = i;
+                break;
+            }
+        }
+    }
 }
 
 const char* noteName(int n, char* buf, int len)
@@ -3762,54 +3834,97 @@ const char* noteName(int n, char* buf, int len)
     return buf;
 }
 
-void pitchDetectShow()
+void detectShow()
 {
-    if (pd.result.found)
+    runDetectionIfNeeded();
+
+    const char* names[8] = { "Mode", "", "", "", "", "", "", "OK" };
+    const char* values[8] = { "", "", "", "", "", "", "", "" };
+    uint8_t places = 1; // how many of buttons 0.. the knob can select
+    pd.canApply = false;
+    snprintf(pd.value0, sizeof(pd.value0), "%s", pd.mode == modePitch ? "Pitch" : "Tempo");
+    values[0] = pd.value0;
+
+    if (pd.mode == modePitch)
     {
-        pitchDetectCompute();
-
-        char detected[6], target[6];
-        const int nearest = (int)lroundf(pd.result.note);
-        const int cents = (int)lroundf((pd.result.note - (float)nearest) * 100.0f);
-        snprintf(pd.line1,
-                 sizeof(pd.line1),
-                 "Detected %s %+d cents   Clarity %d%%",
-                 noteName(nearest, detected, sizeof(detected)),
-                 cents,
-                 pd.result.clarity);
-        snprintf(pd.line2,
-                 sizeof(pd.line2),
-                 "-> %s    Tune %+d   Finetune %+d",
-                 noteName(pd.targetNote, target, sizeof(target)),
-                 pd.newTune,
-                 pd.newFineTune);
-
-        snprintf(pd.value0, sizeof(pd.value0), "%s", pd.targetMode == 0 ? "Key" : "Note");
-        if (pd.targetMode == 0)
+        if (pd.pitch.found)
         {
-            const uint8_t scale = mtProject.values.padBoardScale <= MAX_SCALE ? mtProject.values.padBoardScale : 0;
-            snprintf(pd.value1,
-                     sizeof(pd.value1),
-                     "%s %s",
-                     kPitchClassNames[mtProject.values.padBoardRootNote % 12],
-                     scaleNames[scale]);
+            computePitch();
+
+            char detected[6], target[6];
+            const int nearest = (int)lroundf(pd.pitch.note);
+            const int cents = (int)lroundf((pd.pitch.note - (float)nearest) * 100.0f);
+            snprintf(pd.line1, sizeof(pd.line1), "Detected %s %+d cents   Clarity %d%%",
+                     noteName(nearest, detected, sizeof(detected)), cents, pd.pitch.clarity);
+            snprintf(pd.line2, sizeof(pd.line2), "-> %s    Tune %+d   Finetune %+d",
+                     noteName(pd.targetNote, target, sizeof(target)), pd.newTune, pd.newFineTune);
+
+            names[1] = "Target";
+            snprintf(pd.value1, sizeof(pd.value1), "%s", pd.targetMode == 0 ? "Key" : "Note");
+            values[1] = pd.value1;
+            if (pd.targetMode == 0)
+            {
+                const uint8_t scale = mtProject.values.padBoardScale <= MAX_SCALE ? mtProject.values.padBoardScale : 0;
+                names[2] = "Key";
+                snprintf(pd.value2, sizeof(pd.value2), "%s %s",
+                         kPitchClassNames[mtProject.values.padBoardRootNote % 12], scaleNames[scale]);
+                places = 2; // key comes from Config > Project, nothing to turn
+            }
+            else
+            {
+                names[2] = "Note";
+                snprintf(pd.value2, sizeof(pd.value2), "%s", kPitchClassNames[pd.notePc]);
+                places = 3;
+            }
+            values[2] = pd.value2;
         }
         else
         {
-            snprintf(pd.value1, sizeof(pd.value1), "%s", kPitchClassNames[pd.notePc]);
+            snprintf(pd.line1, sizeof(pd.line1), "%s", pd.pitch.reason ? pd.pitch.reason : "No clear pitch");
+            snprintf(pd.line2, sizeof(pd.line2), "Clarity %d%% - nothing changed", pd.pitch.clarity);
         }
     }
     else
     {
-        snprintf(pd.line1, sizeof(pd.line1), "%s", pd.result.reason ? pd.result.reason : "No clear pitch");
-        snprintf(pd.line2, sizeof(pd.line2), "Clarity %d%% - nothing changed", pd.result.clarity);
+        if (pd.tempo.found)
+        {
+            computeTempo();
+
+            if (pd.tempo.lengthOnly)
+                snprintf(pd.line1, sizeof(pd.line1), "Break %.1f BPM  (%d beats, %.2f s, from length)",
+                         pd.loopBpm, kTempoBeats[pd.beatsIdx], pd.tempo.seconds);
+            else
+                snprintf(pd.line1, sizeof(pd.line1), "Break %.1f BPM  (%d beats, %.2f s)  Conf %d%%",
+                         pd.loopBpm, kTempoBeats[pd.beatsIdx], pd.tempo.seconds, pd.tempo.confidence);
+
+            if (pd.inRange)
+                snprintf(pd.line2, sizeof(pd.line2), "Song %.1f BPM -> Tune %+d   Finetune %+d",
+                         mtProject.values.globalTempo, pd.newTune, pd.newFineTune);
+            else
+                snprintf(pd.line2, sizeof(pd.line2), "Song %.1f BPM -> %+.1f st, out of range",
+                         mtProject.values.globalTempo, pd.semitones);
+
+            names[1] = "Beats";
+            snprintf(pd.value1, sizeof(pd.value1), "%d", kTempoBeats[pd.beatsIdx]);
+            values[1] = pd.value1;
+            places = 2;
+        }
+        else
+        {
+            snprintf(pd.line1, sizeof(pd.line1), "%s", pd.tempo.reason ? pd.tempo.reason : "No steady tempo found");
+            snprintf(pd.line2, sizeof(pd.line2), "%s", "Trim the loop to whole bars in Sample Playback");
+        }
     }
 
-    mtPopups.showInfoPopup(pd.line1, pd.line2);
+    if (pd.canApply)
+    {
+        names[6] = "Cancel";
+        names[7] = "Apply";
+    }
+    if (pd.selected >= places)
+        pd.selected = 0;
 
-    const bool found = pd.result.found;
-    const char* names[8] = { found ? "Target" : "", found ? (pd.targetMode == 0 ? "Key" : "Note") : "", "", "", "", "", found ? "Cancel" : "", found ? "Apply" : "OK" };
-    const char* values[8] = { found ? pd.value0 : "", found ? pd.value1 : "", "", "", "", "", "", "" };
+    mtPopups.showInfoPopup(pd.line1, pd.line2);
 
     for (uint8_t i = 0; i < 8; i++)
     {
@@ -3820,27 +3935,20 @@ void pitchDetectShow()
         display.refreshControl(IE->label[i]);
     }
 
-    if (found)
-    {
-        display.setControlValue(IE->frameControl, pd.selected);
-        display.setControlShow(IE->frameControl);
-    }
-    else
-    {
-        display.setControlHide(IE->frameControl);
-    }
+    display.setControlValue(IE->frameControl, pd.selected);
+    display.setControlShow(IE->frameControl);
     display.refreshControl(IE->frameControl);
     display.synchronizeRefresh();
 }
 
-void pitchDetectClose(bool apply)
+void detectClose(bool apply)
 {
     if (!pd.active)
     {
         return;
     }
 
-    if (apply && pd.result.found)
+    if (apply && pd.canApply)
     {
         IE->editorInstrument->tune = pd.newTune;
         IE->editorInstrument->fineTune = pd.newFineTune;
@@ -3868,27 +3976,33 @@ void pitchDetectClose(bool apply)
     }
 }
 
-void pitchDetectEncoder(int16_t value)
+void detectEncoder(int16_t value)
 {
-    if (!pd.active || !pd.result.found || value == 0)
+    if (!pd.active || value == 0)
     {
         return;
     }
 
     if (pd.selected == 0)
     {
-        pd.targetMode = pd.targetMode ? 0 : 1;
+        pd.mode = pd.mode == modePitch ? modeTempo : modePitch;
     }
-    else if (pd.targetMode == 1)
+    else if (pd.mode == modePitch)
     {
-        pd.notePc = (uint8_t)(((int)pd.notePc + value) % 12 + 12) % 12;
+        if (pd.selected == 1)
+            pd.targetMode = pd.targetMode ? 0 : 1;
+        else if (pd.selected == 2 && pd.targetMode == 1)
+            pd.notePc = (uint8_t)(((int)pd.notePc + value) % 12 + 12) % 12;
     }
-    // In Key mode the key comes from Config > Project, so there is nothing to turn.
+    else if (pd.selected == 1)
+    {
+        pd.beatsIdx = (uint8_t)clamp<int>((int)pd.beatsIdx + (value > 0 ? 1 : -1), 0, kTempoBeatsCount - 1);
+    }
 
-    pitchDetectShow();
+    detectShow();
 }
 
-void pitchDetectButton(uint8_t button, uint8_t state)
+void detectButton(uint8_t button, uint8_t state)
 {
     if (state != buttonPress || !pd.active)
     {
@@ -3897,50 +4011,45 @@ void pitchDetectButton(uint8_t button, uint8_t state)
 
     const uint8_t idx = button - interfaceButton0;
 
-    if (!pd.result.found)
-    {
-        if (idx == 7)
-            pitchDetectClose(false); // OK
-        return;
-    }
-
     switch (idx)
     {
         case 0:
             if (pd.selected == 0)
-                pd.targetMode = pd.targetMode ? 0 : 1; // pressing Target again flips it
+                pd.mode = pd.mode == modePitch ? modeTempo : modePitch; // pressing Mode again flips it
             pd.selected = 0;
-            pitchDetectShow();
+            detectShow();
             break;
         case 1:
-            pd.selected = 1;
-            pitchDetectShow();
+        case 2:
+            if (pd.selected == idx && pd.mode == modePitch && idx == 1)
+                pd.targetMode = pd.targetMode ? 0 : 1;
+            pd.selected = idx;
+            detectShow();
             break;
-        case 6: pitchDetectClose(false); break; // Cancel
-        case 7: pitchDetectClose(true); break;  // Apply
+        case 6:
+            if (pd.canApply)
+                detectClose(false); // Cancel
+            break;
+        case 7: detectClose(pd.canApply); break; // Apply, or OK when there is nothing to apply
         default: break;
     }
 }
 } // namespace
 
-static void pitchDetectOpen(bool fromMore)
+static void pitchDetectOpen(bool fromMore, uint8_t mode)
 {
     if (mtProject.values.lastUsedInstrument >= kSampleInstrumentsCount)
     {
-        mtPopups.show(0, "Detect pitch works on sample instruments");
+        mtPopups.show(0, "Detect works on sample instruments");
         return;
     }
 
     pd.active = true;
     pd.fromMore = fromMore;
+    pd.mode = mode;
     pd.selected = 0;
-    pd.result = detectInstrumentPitch(mtProject.values.lastUsedInstrument);
-
-    if (pd.result.found)
-    {
-        // Start the Note target on the note that was heard.
-        pd.notePc = (uint8_t)((((int)lroundf(pd.result.note)) % 12 + 12) % 12);
-    }
+    pd.pitchRun = false; // analyse fresh each time Detect is opened
+    pd.tempoRun = false;
 
     // Only the Detect controls work while the popup is up.
     IE->ip->clearButtonsRange(interfaceButton0, interfaceButton7);
@@ -3951,11 +4060,11 @@ static void pitchDetectOpen(bool fromMore)
     IE->ip->clearButton(interfaceButtonDelete);
     for (uint8_t b = interfaceButton0; b <= interfaceButton7; b++)
     {
-        IE->ip->setButtonObj(b, pitchDetectButton);
+        IE->ip->setButtonObj(b, detectButton);
     }
-    IE->ip->setPotObj(interfacePot0, pitchDetectEncoder);
+    IE->ip->setPotObj(interfacePot0, detectEncoder);
 
-    pitchDetectShow();
+    detectShow();
 }
 
 static void pitchDetectAbort()
@@ -3965,5 +4074,5 @@ static void pitchDetectAbort()
 
 static void functEffectDetectPitch()
 {
-    pitchDetectOpen(true);
+    pitchDetectOpen(true, modePitch);
 }
