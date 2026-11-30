@@ -8,14 +8,14 @@
 //
 // Opened with Shift + Pattern from the pattern editor. Pattern (tap) goes back.
 //
-// Laid out like the pattern editor: tracks 1-8 left to right, steps going down.
-// Screen: 8 track columns x 16 step rows (one page). Up / Down = step, Left / Right = track.
+// Screen: tracks are rows, steps run left to right, 32 per page (128 steps = 4 pages).
+// Left / Right = step (Shift: page), Up / Down = track.
 //
-// Pads (12 x 4), Digitakt style - the pads edit one track at a time:
-//   rows 1-2, columns 1-8  : the 16 steps of the selected track (current page)
-//   row 3,    columns 1-8  : select track 1-8
-//   row 4,    columns 1-8  : mute / unmute track 1-8
-//   columns 9-12           : 16 FX shortcuts (Shift: rows 1-2 pick page 1-8)
+// Pads (12 x 4) mirror the screen:
+//   columns 1-8            : 32 steps of the selected track (row 1 = steps 1-8 ... row 4 = 25-32)
+//   columns 9-12, rows 1-2 : select track 1-8
+//   columns 9-12, rows 3-4 : mute / unmute track 1-8
+// FX are set with the buttons under the screen + knob (Fx1 / Fx2 type and value).
 //
 // Filter sweep: hold the first step, tap the last step, set FX / start / end, Apply.
 // Beat Slice instruments: the Note lock is shown and edited as a slice number.

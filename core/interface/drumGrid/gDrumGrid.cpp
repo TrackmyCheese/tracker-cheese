@@ -116,58 +116,58 @@ void cDrumGridModule::refreshGrid()
     for (uint8_t t = 0; t < kTracks; t++)
     {
         gridData.muted[t] = mtProject.values.trackMute[t] != 0;
-        snprintf(gridData.trackLabels[t], sizeof(gridData.trackLabels[t]), "%d  %02d", t + 1, rowInstrument[t] + 1);
-    }
+        snprintf(gridData.trackLabels[t], sizeof(gridData.trackLabels[t]), "%d %02d", t + 1, rowInstrument[t] + 1);
 
-    for (uint8_t r = 0; r < kStepsPerPage; r++)
-    {
-        const uint8_t stepIdx = pageFirst + r;
-
-        if (stepIdx < len)
-            snprintf(gridData.stepLabels[r], sizeof(gridData.stepLabels[r]), "%d", stepIdx + 1);
-        else
-            gridData.stepLabels[r][0] = 0;
-
-        for (uint8_t t = 0; t < kTracks; t++)
+        for (uint8_t c = 0; c < kStepsPerPage; c++)
         {
+            const uint8_t stepIdx = pageFirst + c;
             if (stepIdx >= len)
             {
-                gridData.cells[r][t] = strDrumGridData::cellOutOfPattern;
+                gridData.cells[t][c] = strDrumGridData::cellOutOfPattern;
                 continue;
             }
 
             const Step& s = sequencer.getPatternToUI()->track[t].step[stepIdx];
             if (s.note < 0)
             {
-                gridData.cells[r][t] = strDrumGridData::cellEmpty;
+                gridData.cells[t][c] = strDrumGridData::cellEmpty;
                 continue;
             }
 
             const bool locked = s.instrument != rowInstrument[t] || s.fx[0].type != 0 ||
                                 s.fx[1].type != 0 || s.volume >= 0 || s.micromove >= 0;
-            gridData.cells[r][t] = locked ? strDrumGridData::cellLockedTrig : strDrumGridData::cellTrig;
+            gridData.cells[t][c] = locked ? strDrumGridData::cellLockedTrig : strDrumGridData::cellTrig;
         }
     }
 
-    gridData.playRow = (lastPlayPos >= 0 && lastPlayPos / kStepsPerPage == page) ? lastPlayPos % kStepsPerPage : -1;
+    for (uint8_t i = 0; i < kStepsPerPage / 4; i++)
+    {
+        const int stepIdx = pageFirst + i * 4;
+        if (stepIdx < len)
+            snprintf(gridData.stepLabels[i], sizeof(gridData.stepLabels[i]), "%d", stepIdx + 1);
+        else
+            gridData.stepLabels[i][0] = 0;
+    }
+
     gridData.selectedTrack = cursorTrack;
+    gridData.playCol = (lastPlayPos >= 0 && lastPlayPos / kStepsPerPage == page) ? lastPlayPos % kStepsPerPage : -1;
 
     const uint8_t outlinedStep = sweepActive ? sweepEnd : cursorStep;
     if (outlinedStep / kStepsPerPage == page)
     {
         gridData.cursorTrack = cursorTrack;
-        gridData.cursorRow = outlinedStep % kStepsPerPage;
+        gridData.cursorCol = outlinedStep % kStepsPerPage;
     }
     else
     {
         gridData.cursorTrack = -1;
-        gridData.cursorRow = -1;
+        gridData.cursorCol = -1;
     }
     gridData.cursorHeld = heldTrack >= 0;
 
     gridData.sweepTrack = -1;
-    gridData.sweepFromRow = -1;
-    gridData.sweepToRow = -1;
+    gridData.sweepFromCol = -1;
+    gridData.sweepToCol = -1;
     if (sweepActive)
     {
         const int from = sweepAnchor < sweepEnd ? sweepAnchor : sweepEnd;
@@ -177,10 +177,10 @@ void cDrumGridModule::refreshGrid()
         if (to >= pageFirst && from <= pageLast)
         {
             gridData.sweepTrack = cursorTrack;
-            gridData.sweepFromRow = (from < pageFirst ? pageFirst : from) - pageFirst;
-            gridData.sweepToRow = (to > pageLast ? pageLast : to) - pageFirst;
-            gridData.sweepOpenTop = from < pageFirst;
-            gridData.sweepOpenBottom = to > pageLast;
+            gridData.sweepFromCol = (from < pageFirst ? pageFirst : from) - pageFirst;
+            gridData.sweepToCol = (to > pageLast ? pageLast : to) - pageFirst;
+            gridData.sweepOpenLeft = from < pageFirst;
+            gridData.sweepOpenRight = to > pageLast;
         }
     }
 
@@ -328,7 +328,7 @@ void cDrumGridModule::refreshLabels()
 
 void cDrumGridModule::refreshStepPadLights()
 {
-    // Rows 1-2: the 16 steps of the selected track on this page (lit = hit, bright = playhead / cursor).
+    // Left 8 columns: 32 steps of the selected track (lit = hit, bright = playhead / cursor).
     const uint8_t len = patternLength();
     const int8_t playCol = (lastPlayPos >= 0 && lastPlayPos / kStepsPerPage == page) ? lastPlayPos % kStepsPerPage : -1;
     const uint8_t markedStep = sweepActive ? sweepEnd : cursorStep;
@@ -336,7 +336,7 @@ void cDrumGridModule::refreshStepPadLights()
 
     for (uint8_t c = 0; c < kStepsPerPage; c++)
     {
-        const uint8_t pad = (c < 8) ? c : 12 + (c - 8);
+        const uint8_t pad = (c / 8) * 12 + (c % 8);
         const uint8_t stepIdx = page * kStepsPerPage + c;
 
         const bool trig = stepIdx < len && sequencer.getPatternToUI()->track[cursorTrack].step[stepIdx].note >= 0;
@@ -351,53 +351,35 @@ void cDrumGridModule::refreshStepPadLights()
             padsBacklight.setFrontLayer(0, 0, pad);
     }
 
-    // Row 3: track select (bright = selected). Row 4: lit = playing, dark = muted.
+    // Right-hand block: top 8 = track select (bright = selected), bottom 8 = mutes (lit = playing).
     for (uint8_t t = 0; t < kTracks; t++)
     {
+        const uint8_t trackPad = blockIdxToPad(t);
+        const uint8_t mutePad = blockIdxToPad(8 + t);
+
         if (t >= getProjectMaxTracks())
         {
+            padsBacklight.setBackLayer(0, 0, trackPad);
+            padsBacklight.setFrontLayer(0, 0, trackPad);
+            padsBacklight.setBackLayer(0, 0, mutePad);
             continue;
         }
-        padsBacklight.setBackLayer(1, mtConfig.values.padsLightBackDim, 24 + t);
+
+        padsBacklight.setBackLayer(1, mtConfig.values.padsLightBackDim, trackPad);
         if (t == cursorTrack)
-            padsBacklight.setFrontLayer(1, mtConfig.values.padsLightFront, 24 + t);
+            padsBacklight.setFrontLayer(1, mtConfig.values.padsLightFront, trackPad);
         else
-            padsBacklight.setFrontLayer(0, 0, 24 + t);
+            padsBacklight.setFrontLayer(0, 0, trackPad);
 
         if (!mtProject.values.trackMute[t])
-            padsBacklight.setBackLayer(1, mtConfig.values.padsLightBack, 36 + t);
+            padsBacklight.setBackLayer(1, mtConfig.values.padsLightBack, mutePad);
         else
-            padsBacklight.setBackLayer(0, 0, 36 + t);
+            padsBacklight.setBackLayer(0, 0, mutePad);
     }
 }
 
 void cDrumGridModule::lightUpPadBoard()
 {
     padsBacklight.clearGlobalPads(1, 1, 1);
-
     refreshStepPadLights();
-
-    // Right-hand block: FX shortcuts, or page select while Shift is held.
-    if (shiftLabelsShown)
-    {
-        for (uint8_t p = 0; p < kMaxPages; p++)
-        {
-            if (p >= pageCount())
-            {
-                continue;
-            }
-            padsBacklight.setBackLayer(1, mtConfig.values.padsLightBackDim, blockIdxToPad(p));
-            if (p == page)
-            {
-                padsBacklight.setFrontLayer(1, mtConfig.values.padsLightFront, blockIdxToPad(p));
-            }
-        }
-    }
-    else
-    {
-        for (uint8_t i = 0; i < kShortcutCount; i++)
-        {
-            padsBacklight.setBackLayer(1, mtConfig.values.padsLightBackDim, blockIdxToPad(i));
-        }
-    }
 }

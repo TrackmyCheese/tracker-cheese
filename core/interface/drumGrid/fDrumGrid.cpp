@@ -61,19 +61,8 @@ static void functPads(uint8_t pad, uint8_t state, int16_t velo)
 
     if (col < 8)
     {
-        switch (row)
-        {
-            case 0: DG->onStepPad(col, state); break;     // steps 1-8
-            case 1: DG->onStepPad(col + 8, state); break; // steps 9-16
-            case 2:
-                if (state == buttonPress)
-                    DG->onTrackPad(col);
-                break;
-            case 3:
-                if (state == buttonPress)
-                    DG->onMutePad(col);
-                break;
-        }
+        // Left 8 columns: 32 steps of the selected track, read like text (row 1 = steps 1-8).
+        DG->onStepPad(row * 8 + col, state);
         return;
     }
 
@@ -82,21 +71,12 @@ static void functPads(uint8_t pad, uint8_t state, int16_t velo)
         return;
     }
 
+    // Right-hand block: top 8 pads pick the track, bottom 8 mute / unmute it.
     const uint8_t blockIdx = row * 4 + (col - 8);
-
-    if (DG->buttons->isButtonPressed(interfaceButtonShift) && row < 2)
-    {
-        DG->onPagePad(blockIdx);
-    }
-    else if (DG->sweepActive)
-    {
-        if (blockIdx < cDrumGridModule::kShortcutCount)
-            DG->sweepShortcut(drumGridShortcutFx[blockIdx]);
-    }
+    if (blockIdx < 8)
+        DG->onTrackPad(blockIdx);
     else
-    {
-        DG->onShortcutPad(blockIdx);
-    }
+        DG->onMutePad(blockIdx - 8);
 }
 
 static void functEncoder(int16_t value)
@@ -123,18 +103,8 @@ static void functScreenButton(uint8_t button, uint8_t state)
     }
 }
 
-// Left / Right = track, Up / Down = step (Shift + Up / Down = page), like the pattern editor.
+// Left / Right = step (Shift: page), Up / Down = track - like the screen and the pads.
 static void functLeft()
-{
-    DG->moveCursor(-1, 0);
-}
-
-static void functRight()
-{
-    DG->moveCursor(1, 0);
-}
-
-static void functUp()
 {
     if (DG->buttons->isButtonPressed(interfaceButtonShift))
         DG->changePage(-1);
@@ -142,12 +112,22 @@ static void functUp()
         DG->moveCursor(0, -1);
 }
 
-static void functDown()
+static void functRight()
 {
     if (DG->buttons->isButtonPressed(interfaceButtonShift))
         DG->changePage(1);
     else
         DG->moveCursor(0, 1);
+}
+
+static void functUp()
+{
+    DG->moveCursor(-1, 0);
+}
+
+static void functDown()
+{
+    DG->moveCursor(1, 0);
 }
 
 static void functDelete()

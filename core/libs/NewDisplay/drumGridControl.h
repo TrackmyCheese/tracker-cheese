@@ -6,12 +6,13 @@
 #include <stdint.h>
 
 // Data shared between the Drum Grid module and its display control.
-// Laid out like the pattern editor: tracks across (columns), steps going down (rows).
+// Tracks are rows, steps run left to right (32 per page), matching the pads.
+// A panel on the right mirrors the right-hand pads: track select on top, mutes below.
 // The module fills it in, then calls display.refreshControl().
 struct strDrumGridData
 {
-    static constexpr uint8_t kTracks = 8;  // columns
-    static constexpr uint8_t kSteps = 16;  // rows on one screen page
+    static constexpr uint8_t kTracks = 8;
+    static constexpr uint8_t kSteps = 32; // steps on one page
 
     enum enCell : uint8_t
     {
@@ -21,26 +22,26 @@ struct strDrumGridData
         cellOutOfPattern, // past the end of the pattern
     };
 
-    uint8_t cells[kSteps][kTracks]{};
+    uint8_t cells[kTracks][kSteps]{};
     uint8_t muted[kTracks]{};
     char trackLabels[kTracks][8]{};
-    char stepLabels[kSteps][4]{};
+    char stepLabels[kSteps / 4][4]{}; // numbers over every 4th step (1, 5, 9, ...)
 
-    int8_t playRow = -1;      // playhead row on this page, -1 = not on this page
-    int8_t selectedTrack = -1; // track the pads are editing: its label is shown inverted
-    int8_t cursorTrack = -1;  // selected / held step
-    int8_t cursorRow = -1;
+    int8_t selectedTrack = -1; // track the pads are editing
+    int8_t playCol = -1;       // playhead step on this page, -1 = not on this page
+    int8_t cursorTrack = -1;   // selected / held step
+    int8_t cursorCol = -1;
     uint8_t cursorHeld = 0; // 1 while the step pad is physically held
 
     // Filter sweep range on this page (-1 = no sweep being set up)
     int8_t sweepTrack = -1;
-    int8_t sweepFromRow = -1;
-    int8_t sweepToRow = -1;
-    uint8_t sweepOpenTop = 0;    // range carries on from the previous page
-    uint8_t sweepOpenBottom = 0; // range carries on to the next page
+    int8_t sweepFromCol = -1;
+    int8_t sweepToCol = -1;
+    uint8_t sweepOpenLeft = 0;  // range carries on from the previous page
+    uint8_t sweepOpenRight = 0; // range carries on to the next page
 };
 
-// Black and white grid: 8 track columns x 16 step rows.
+// Black and white grid: 8 track rows x 32 steps, plus the tracks / mutes panel.
 class cDrumGrid : public cDisplayControl
 {
   public:
