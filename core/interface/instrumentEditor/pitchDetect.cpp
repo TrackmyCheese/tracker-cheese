@@ -32,10 +32,13 @@ constexpr float kWindowOffsetsMs[] = { 30.0f, 90.0f, 160.0f, 250.0f };
 constexpr float kMaxSpreadSemitones = 0.5f;
 constexpr int kMaxWindows = sizeof(kWindowOffsetsMs) / sizeof(kWindowOffsetsMs[0]);
 
-// Work buffers live in external RAM (internal RAM is tight on the Original Tracker).
-// Plain float arrays: no constructors, so they are safe in __NOINIT.
-__NOINIT(EXTERNAL_RAM) float xBuf[kBufLen];
-__NOINIT(EXTERNAL_RAM) float yinBuf[kTauMax + 2];
+// One work buffer in external RAM, shared by pitch and tempo detection (they never run
+// at the same time; external RAM is nearly full on Tracker+ / Mini).
+// Plain float array: no constructor, so it is safe in __NOINIT.
+constexpr int kWorkFloats = kBufLen + kTauMax + 2;
+__NOINIT(EXTERNAL_RAM) float workBuf[kWorkFloats];
+float* const xBuf = workBuf;
+float* const yinBuf = workBuf + kBufLen;
 
 struct WindowResult
 {
@@ -225,12 +228,12 @@ PitchDetectResult detectInstrumentPitch(uint8_t instrumentIdx)
 namespace
 {
 constexpr uint32_t kHopFrames = 441;           // 10 ms onset frames
-constexpr int kMaxHops = 4096;                 // up to ~41 s of loop analysed
+constexpr int kMaxHops = kWorkFloats;          // ~24 s of loop analysed (longer: length only)
 constexpr float kMinBpm = 70.0f;               // quarter-note search range for the hits
 constexpr float kMaxBpm = 180.0f;
 constexpr float kMinTempoConfidence = 0.20f;   // weaker than this = no steady pulse
 
-__NOINIT(EXTERNAL_RAM) float onsetBuf[kMaxHops];
+float* const onsetBuf = workBuf;
 } // namespace
 
 TempoDetectResult detectInstrumentTempo(uint8_t instrumentIdx)
