@@ -31,6 +31,131 @@ inline uint8_t blockIdxToPad(uint8_t idx)
 
 uint8_t drumGridSweepConflicts(uint8_t slot); // fDrumGrid.cpp
 
+// FX value as the user thinks of it, for every FX in the list: "50%", "1/8", "+3 st",
+// "L20", "Play 1:1" ... instead of the raw stored number. Falls back to the pattern
+// editor's own label for list-type values (LFO speeds, arp modes, chords).
+void drumGridFxValueLabel(char* out, int len, uint8_t type, uint8_t value)
+{
+    using F = Sequencer::strFxConsts;
+    const int v = value;
+
+    switch (type)
+    {
+        case F::FX_TYPE_NONE: snprintf(out, len, "-"); return;
+        case F::FX_TYPE_OFF: snprintf(out, len, "Off"); return;
+
+        // percentages
+        case F::FX_TYPE_VOLUME:
+        case F::FX_TYPE_GATE_LENGTH:
+        case F::FX_TYPE_POSITION:
+        case F::FX_TYPE_OVERDRIVE:
+        case F::FX_TYPE_FILTER_LOWPASS:
+        case F::FX_TYPE_FILTER_HIGHPASS:
+        case F::FX_TYPE_FILTER_BANDPASS:
+        case F::FX_TYPE_DELAY_SEND:
+        case F::FX_TYPE_REVERB_SEND:
+        case F::FX_TYPE_SWING:
+            snprintf(out, len, "%d%%", v);
+            return;
+
+        case F::FX_TYPE_MICROMOVE: snprintf(out, len, "+%d%%", v); return; // later by % of a step
+
+        case F::FX_TYPE_PANNING:
+        {
+            const int pan = v - 50;
+            if (pan == 0)
+                snprintf(out, len, "C");
+            else
+                snprintf(out, len, "%c%d", pan < 0 ? 'L' : 'R', pan < 0 ? -pan : pan);
+            return;
+        }
+
+        case F::FX_TYPE_MICROTUNING: snprintf(out, len, "%+dc", v - 99); return; // cents
+        case F::FX_TYPE_TUNE: snprintf(out, len, "%+d st", v - 24); return;     // semitones
+        case F::FX_TYPE_BIT_DEPTH: snprintf(out, len, "%d bit", v); return;
+        case F::FX_TYPE_SAMPLE_SLICE: snprintf(out, len, "Slice %d", v + 1); return;
+        case F::FX_TYPE_REVERSE_PLAYBACK: snprintf(out, len, "%s", v ? "Reverse" : "Forward"); return;
+        case F::FX_TYPE_BREAK_PATTERN: snprintf(out, len, "Break"); return;
+
+        // random ranges: +- around the step's own value
+        case F::FX_TYPE_RANDOM_NOTE: snprintf(out, len, "+-%d st", v); return;
+        case F::FX_TYPE_RANDOM_INSTRUMENT: snprintf(out, len, "+-%d ins", v); return;
+        case F::FX_TYPE_RANDOM_VOLUME: snprintf(out, len, "+-%d", v); return;
+        case F::FX_TYPE_RANDOM_VALUE: snprintf(out, len, "%d", v); return;
+
+        case F::FX_TYPE_TEMPO:
+            if (v == sequencer.getFxMin(type))
+                snprintf(out, len, "Stop");
+            else
+                snprintf(out, len, "%d BPM", v * 2);
+            return;
+
+        case F::FX_TYPE_CHANCE:
+            if (v <= F::CHANCE_PROB_MAX)
+                snprintf(out, len, "%d%%", v);
+            else if (v == F::CHANCE_GROUP_WITH_LAST)
+                snprintf(out, len, "With last");
+            else if (v == F::CHANCE_NOT_LAST)
+                snprintf(out, len, "Not last");
+            else if (v >= F::CHANCE_PLAY_SKIP_START && v <= F::CHANCE_PLAY_SKIP_END)
+            {
+                const int idx = v - F::CHANCE_PLAY_SKIP_START;
+                snprintf(out, len, "Play %d:%d", 1 + idx / F::CHANCE_CYCLE_STEPS, 1 + idx % F::CHANCE_CYCLE_STEPS);
+            }
+            else
+            {
+                const int idx = v - F::CHANCE_SKIP_PLAY_START;
+                snprintf(out, len, "Skip %d:%d", 1 + idx / F::CHANCE_CYCLE_STEPS, 1 + idx % F::CHANCE_CYCLE_STEPS);
+            }
+            return;
+
+        case F::FX_TYPE_ROLL:
+        {
+            const int period = sequencer.rollValueToPeriod(v % (F::ROLL_PERIOD_MAX + 1));
+            const char* kind = "";
+            switch (sequencer.getRollTypeChar(value))
+            {
+                case 'N': kind = " N+"; break; // notes go up
+                case 'n': kind = " N-"; break; // notes go down
+                case 'R': kind = " Nrnd"; break;
+                case 'v': kind = " Vol-"; break; // fades out
+                case 'V': kind = " Vol+"; break; // fades in
+                default: break;
+            }
+            if (period <= 0)
+                snprintf(out, len, "-");
+            else
+                snprintf(out, len, "1/%d%s", period, kind);
+            return;
+        }
+
+        case F::FX_TYPE_SEND_CC_A:
+        case F::FX_TYPE_SEND_CC_B:
+        case F::FX_TYPE_SEND_CC_C:
+        case F::FX_TYPE_SEND_CC_D:
+        case F::FX_TYPE_SEND_CC_E:
+        case F::FX_TYPE_SEND_CC_F:
+            snprintf(out, len, "CC %d", v);
+            return;
+
+        case F::FX_TYPE_GLIDE:
+        case F::FX_TYPE_SLIDE_UP:
+        case F::FX_TYPE_SLIDE_DOWN:
+        case F::FX_TYPE_AMP_ENV:
+        case F::FX_TYPE_FILTER_ENV:
+        case F::FX_TYPE_GRANULAR_LENGTH:
+            snprintf(out, len, "%d", v); // amounts / speeds with no unit
+            return;
+
+        default:
+            // LFO speeds ("1/4" ...), arp modes, MIDI chords: the pattern editor's own names.
+            sequencer.makeFxValLabelWithAlgin(out, len, type, value, Sequencer::fxValLabelAlign_center);
+            if (out[0] == 0)
+                snprintf(out, len, "%d", v);
+            return;
+    }
+}
+
 void cDrumGridModule::initDisplayControls()
 {
     strControlProperties prop{};
@@ -89,19 +214,17 @@ void cDrumGridModule::refreshTitle()
         const uint8_t to = sweepAnchor < sweepEnd ? sweepEnd : sweepAnchor;
         snprintf(titleText,
                  sizeof(titleText),
-                 "Sweep  Track %d  Steps %d-%d  Page %d/%d",
+                 "Sweep T%d %d-%d",
                  cursorTrack + 1,
                  from + 1,
-                 to + 1,
-                 page + 1,
-                 pageCount());
+                 to + 1);
         titleBar->setTitle(titleText);
         return;
     }
 
     snprintf(titleText,
              sizeof(titleText),
-             "Drum Grid  Ptn %03d  Page %d/%d",
+             "Grid P%03d %d/%d",
              mtProject.values.actualPattern,
              page + 1,
              pageCount());
@@ -149,6 +272,57 @@ void cDrumGridModule::refreshGrid()
             gridData.stepLabels[i][0] = 0;
     }
 
+    // FX choices list on the right while Fx1 / Fx2 (type or value) is selected on a hit.
+    gridData.listActive = 0;
+    {
+        const Step& cs = sequencer.getPatternToUI()->track[cursorTrack].step[cursorStep];
+        const bool fxParam = selectedParam >= paramFx1Type && selectedParam <= paramFx2Value;
+        if (fxParam && !sweepActive && !shiftLabelsShown && cs.note >= 0)
+        {
+            const uint8_t slot = (selectedParam <= paramFx1Value) ? 0 : 1;
+            const bool typeList = (selectedParam == paramFx1Type || selectedParam == paramFx2Type);
+            const uint8_t type = cs.fx[slot].type;
+            const int mid = strDrumGridData::kListRows / 2;
+
+            if (typeList)
+            {
+                int count = interfaceGlobals.fxNameCount();
+                if (count <= 0)
+                    count = FX_COUNT;
+                const int cur = interfaceGlobals.fxIdToName(type);
+                snprintf(gridData.listTitle, sizeof(gridData.listTitle), "Fx%d type", slot + 1);
+                for (int i = 0; i < strDrumGridData::kListRows; i++)
+                {
+                    const int n = cur + i - mid;
+                    if (n < 0 || n >= count)
+                        gridData.listItems[i][0] = 0;
+                    else
+                        snprintf(gridData.listItems[i], sizeof(gridData.listItems[i]), "%s",
+                                 n == 0 ? "None" : interfaceGlobals.fxShortNames[n]);
+                }
+                gridData.listActive = 1;
+            }
+            else if (type != Sequencer::strFxConsts::FX_TYPE_NONE)
+            {
+                const int minV = sequencer.getFxMin(type);
+                const int maxV = sequencer.getFxMax(type);
+                snprintf(gridData.listTitle, sizeof(gridData.listTitle), "Fx%d %s", slot + 1,
+                         interfaceGlobals.fxShortNames[interfaceGlobals.fxIdToName(type)]);
+                for (int i = 0; i < strDrumGridData::kListRows; i++)
+                {
+                    const int v = cs.fx[slot].value + i - mid;
+                    if (v < minV || v > maxV)
+                        gridData.listItems[i][0] = 0;
+                    else
+                        drumGridFxValueLabel(gridData.listItems[i], sizeof(gridData.listItems[i]), type, (uint8_t)v);
+                }
+                gridData.listActive = 1;
+            }
+        }
+    }
+
+    // A page with 16 steps or fewer (e.g. a 16-step pattern) uses the full width.
+    gridData.visibleSteps = (len - pageFirst <= 16) ? 16 : kStepsPerPage;
     gridData.selectedTrack = cursorTrack;
     gridData.playCol = (lastPlayPos >= 0 && lastPlayPos / kStepsPerPage == page) ? lastPlayPos % kStepsPerPage : -1;
 
@@ -203,10 +377,8 @@ void cDrumGridModule::refreshLabels()
                  "Fx%d%s",
                  sweepSlot + 1,
                  drumGridSweepConflicts(sweepSlot) ? " !" : "");
-        sequencer.makeFxValLabelWithAlgin(
-          labelValue[sweepParamStart], sizeof(labelValue[0]), type, (uint8_t)sweepStart, Sequencer::fxValLabelAlign_center);
-        sequencer.makeFxValLabelWithAlgin(
-          labelValue[sweepParamEnd], sizeof(labelValue[0]), type, (uint8_t)sweepStop, Sequencer::fxValLabelAlign_center);
+        drumGridFxValueLabel(labelValue[sweepParamStart], sizeof(labelValue[0]), type, (uint8_t)sweepStart);
+        drumGridFxValueLabel(labelValue[sweepParamEnd], sizeof(labelValue[0]), type, (uint8_t)sweepStop);
         snprintf(labelValue[sweepParamSteps], sizeof(labelValue[0]), "%s", sweepTrigsOnly ? "Trigs" : "All");
 
         for (uint8_t i = 0; i < 8; i++)
@@ -300,7 +472,7 @@ void cDrumGridModule::refreshLabels()
                          sizeof(labelValue[0]),
                          "%s",
                          interfaceGlobals.fxShortNames[interfaceGlobals.fxIdToName(s.fx[slot].type)]);
-                sequencer.makeFxValLabelForSeqStep(valueLabel, sizeof(labelValue[0]), slot, t, cursorStep);
+                drumGridFxValueLabel(valueLabel, sizeof(labelValue[0]), s.fx[slot].type, s.fx[slot].value);
             }
         }
     }

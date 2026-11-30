@@ -34,6 +34,15 @@ const uint8_t drumGridShortcutFx[cDrumGridModule::kShortcutCount] = {
     Sequencer::strFxConsts::FX_TYPE_RANDOM_NOTE,      Sequencer::strFxConsts::FX_TYPE_FILTER_LFO,
 };
 
+// Starting value when an FX is put on a step from the grid. Same as the pattern editor,
+// except Chance starts at 50% (its stock default of 0% means the step never plays).
+static int16_t gridFxDefault(uint8_t type)
+{
+    if (type == Sequencer::strFxConsts::FX_TYPE_CHANCE)
+        return 50;
+    return sequencer.getFxDefault(type);
+}
+
 static inline bool stepHasTrig(const Step& s)
 {
     return s.note >= 0;
@@ -254,6 +263,7 @@ void cDrumGridModule::update()
     if (shift != shiftLabelsShown)
     {
         shiftLabelsShown = shift;
+        refreshGrid();
         refreshLabels();
         lightUpPadBoard();
     }
@@ -396,7 +406,7 @@ void cDrumGridModule::applyShortcutToSlot(uint8_t slot, uint8_t fxType)
 
     Step& s = stepAt(cursorTrack, cursorStep);
     s.fx[slot].type = fxType;
-    s.fx[slot].value = sequencer.getFxDefault(fxType);
+    s.fx[slot].value = gridFxDefault(fxType);
 
     newFileManager.setActualPatternStructChanged();
 
@@ -608,6 +618,7 @@ void cDrumGridModule::onScreenButton(uint8_t idx)
     }
 
     selectedParam = idx;
+    refreshGrid(); // the FX choices list on the right follows the selected button
     refreshLabels();
 }
 
@@ -719,7 +730,7 @@ void cDrumGridModule::onEncoder(int16_t value)
                 fx.type = newType;
                 fx.value = (newType == Sequencer::strFxConsts::FX_TYPE_NONE)
                              ? 0
-                             : sequencer.getFxDefault(newType);
+                             : gridFxDefault(newType);
             }
             break;
         }

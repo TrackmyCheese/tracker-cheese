@@ -27,11 +27,19 @@ struct strDrumGridData
     char trackLabels[kTracks][8]{};
     char stepLabels[kSteps / 4][4]{}; // numbers over every 4th step (1, 5, 9, ...)
 
+    uint8_t visibleSteps = kSteps; // 16 when the page only has 16 steps or fewer: cells get wider
     int8_t selectedTrack = -1; // track the pads are editing
     int8_t playCol = -1;       // playhead step on this page, -1 = not on this page
     int8_t cursorTrack = -1;   // selected / held step
     int8_t cursorCol = -1;
     uint8_t cursorHeld = 0; // 1 while the step pad is physically held
+
+    // While an FX type / value is being edited, the right panel shows the choices around the
+    // current one (7 rows, middle one = current) instead of tracks / mutes.
+    static constexpr uint8_t kListRows = 7;
+    uint8_t listActive = 0;
+    char listTitle[16]{};
+    char listItems[kListRows][12]{};
 
     // Filter sweep range on this page (-1 = no sweep being set up)
     int8_t sweepTrack = -1;

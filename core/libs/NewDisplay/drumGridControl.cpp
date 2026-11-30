@@ -8,8 +8,8 @@ namespace
 // Strictly monochrome: white, black and a few greys.
 constexpr uint32_t kWhite = 0xFFFFFF;
 constexpr uint32_t kBlack = 0x000000;
-constexpr uint32_t kEmpty = 0x262626;     // empty step
-constexpr uint32_t kEmptyBeat = 0x3C3C3C; // empty step on a beat (1, 5, 9, 13)
+constexpr uint32_t kEmpty = 0x141414;     // empty step (dark, so hits stand out)
+constexpr uint32_t kEmptyBeat = 0x262626; // empty step on a beat (1, 5, 9, 13)
 constexpr uint32_t kMuted = 0x7A7A7A;     // trig on a muted track / muted label
 constexpr uint32_t kDimText = 0x9A9A9A;   // step numbers
 
@@ -87,7 +87,9 @@ void cDrumGrid::update()
 
     const uint16_t gridX = posX + kLabelW;
     const uint16_t gridW = width - kLabelW - kPanelW - 10;
-    const uint16_t pitchX = gridW / S;
+    // Short pages (16 steps or fewer) stretch to fill the width instead of leaving a gap.
+    const uint8_t cols = (data->visibleSteps > 0 && data->visibleSteps <= S) ? data->visibleSteps : S;
+    const uint16_t pitchX = gridW / cols;
     const uint16_t pitchY = (height - kHeaderH - 8) / T;
     const uint16_t cellW = pitchX - 3;
     const uint16_t cellH = pitchY - 8;
@@ -118,7 +120,7 @@ void cDrumGrid::update()
 
     // Step numbers over every 4th step.
     API_COLOR(kDimText);
-    for (uint8_t i = 0; i < S / 4; i++)
+    for (uint8_t i = 0; i < cols / 4; i++)
     {
         if (data->stepLabels[i][0] != 0)
             API_CMD_TEXT(cellX(i * 4), posY + kHeaderH / 2 - 2, textFont, OPT_CENTERY, data->stepLabels[i]);
@@ -132,7 +134,7 @@ void cDrumGrid::update()
         API_COLOR(passColor[pass]);
         for (uint8_t t = 0; t < T; t++)
         {
-            for (uint8_t c = 0; c < S; c++)
+            for (uint8_t c = 0; c < cols; c++)
             {
                 const uint8_t cell = data->cells[t][c];
                 uint8_t cellPass;
@@ -154,11 +156,11 @@ void cDrumGrid::update()
 
     // Black dot in trigs that carry locks.
     API_COLOR(kBlack);
-    API_POINT_SIZE((cellW / 3) * 16);
+    API_POINT_SIZE(((cellW < cellH ? cellW : cellH) / 3) * 16);
     API_BEGIN(FTPOINTS);
     for (uint8_t t = 0; t < T; t++)
     {
-        for (uint8_t c = 0; c < S; c++)
+        for (uint8_t c = 0; c < cols; c++)
         {
             if (data->cells[t][c] == strDrumGridData::cellLockedTrig)
                 API_VERTEX2F(cellX(c) + cellW / 2, cellY(t) + cellH / 2);
@@ -169,7 +171,7 @@ void cDrumGrid::update()
     API_COLOR(kWhite);
 
     // Playhead: a white bar under the playing step.
-    if (data->playCol >= 0 && data->playCol < S)
+    if (data->playCol >= 0 && data->playCol < cols)
     {
         const uint16_t barY = gridY + T * pitchY - 4;
         API_BEGIN(RECTS);
@@ -195,7 +197,7 @@ void cDrumGrid::update()
     }
 
     // Cursor / held step: white outline, thicker while held.
-    if (data->cursorTrack >= 0 && data->cursorCol >= 0 && data->cursorTrack < T && data->cursorCol < S)
+    if (data->cursorTrack >= 0 && data->cursorCol >= 0 && data->cursorTrack < T && data->cursorCol < cols)
     {
         const int16_t x0 = cellX(data->cursorCol) - 2;
         const int16_t y0 = cellY(data->cursorTrack) - 2;
@@ -212,8 +214,41 @@ void cDrumGrid::update()
         API_END();
     }
 
-    // Right panel, laid out like the right-hand pads: tracks (top 2 x 4), mutes (bottom 2 x 4).
     const uint16_t panelX = posX + width - kPanelW;
+
+    // FX choices list (replaces the tracks / mutes panel while an FX is being edited).
+    if (data->listActive)
+    {
+        API_COLOR(kDimText);
+        API_CMD_TEXT(panelX, gridY - 2, textFont, OPT_CENTERY, data->listTitle);
+
+        const uint16_t rowH = 32;
+        const uint16_t listY = gridY + 12;
+        const uint8_t mid = strDrumGridData::kListRows / 2;
+        for (uint8_t i = 0; i < strDrumGridData::kListRows; i++)
+        {
+            if (data->listItems[i][0] == 0)
+                continue;
+            const uint16_t y = listY + i * rowH;
+            if (i == mid)
+            {
+                API_COLOR(kWhite);
+                API_BEGIN(RECTS);
+                API_VERTEX2F(panelX, y);
+                API_VERTEX2F(panelX + kPanelW - 8, y + rowH - 4);
+                API_END();
+                API_COLOR(kBlack);
+            }
+            else
+            {
+                API_COLOR((i == mid - 1 || i == mid + 1) ? kWhite : kMuted);
+            }
+            API_CMD_TEXT(panelX + (kPanelW - 8) / 2, y + (rowH - 4) / 2, textFont, OPT_CENTER, data->listItems[i]);
+        }
+        return;
+    }
+
+    // Right panel, laid out like the right-hand pads: tracks (top 2 x 4), mutes (bottom 2 x 4).
     const uint16_t boxW = kPanelW / 4 - 4;
     const uint16_t boxH = 30;
     static char num[8][2] = { "1", "2", "3", "4", "5", "6", "7", "8" };
