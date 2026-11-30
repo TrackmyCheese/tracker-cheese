@@ -1,4 +1,6 @@
 #include "instrumentEditor/instrumentEditor.h"
+#include "instrumentEditor/pitchDetect.h"
+#include "scales.h"
 #include "mtWavetableEnvelopes.h"
 
 #include "core/interfaceMenuPopup.h"
@@ -61,6 +63,11 @@ static void functEffectSelectBitDepth();
 static void functOpenInstrumentSynthesizer();
 static void functEffectSavePti();
 static void functEffectBack();
+static void functEffectDetectPitch();
+
+// Detect pitch (Shift + Tune on Params, or "Detect pitch" on the More page)
+static void pitchDetectOpen(bool fromMore);
+static void pitchDetectAbort();
 
 void changeParamsVelocity(int16_t value);
 void changeParamsOffset(int16_t value);
@@ -305,6 +312,7 @@ void cInstrumentEditor::start(uint32_t options)
 
 void cInstrumentEditor::stop()
 {
+    pitchDetectAbort();
     mtPopups.hideInfoPopup();
     keyboardManager.deactivateKeyboard();
     sequencer.stopManualNotes();
@@ -451,6 +459,7 @@ void cInstrumentEditor::setEffectScreenFunct()
     ip->setButtonObj(interfaceButton2, buttonPress, functEffectSelectReverb);
     ip->setButtonObj(interfaceButton3, buttonPress, functEffectSelectDelay);
     ip->setButtonObj(interfaceButton4, buttonPress, functOpenInstrumentSynthesizer);
+    ip->setButtonObj(interfaceButton5, buttonPress, functEffectDetectPitch);
     ip->setButtonObj(interfaceButton6, buttonPress, functEffectSavePti);
 
     ip->setButtonObj(interfaceButton7, buttonPress, functEffectBack);
@@ -571,6 +580,14 @@ void cInstrumentEditor::changeParamValue(int value, ValueChangeSource source)
 
 static void functSelectParams(uint8_t button, uint8_t state)
 {
+    // Shift + Tune: detect the sample's pitch and offer to set Tune / Finetune.
+    if (IE->mode == mtInstEditModeParams && button == 2 && state == buttonPress &&
+        IE->buttons->isButtonPressed(interfaceButtonShift))
+    {
+        pitchDetectOpen(false);
+        return;
+    }
+
     uint8_t mode_places = button + IE->mode * 10;
 
     if (IE->mode == mtInstEditModeEnv)
@@ -3667,4 +3684,286 @@ void cInstrumentEditor::cancelMultiFrame()
 void cInstrumentEditor::setPlayButtonAction()
 {
     ip->setButtonObj(interfaceButtonPlay, buttonPress, functPlayAction);
+}
+
+//==============================================================================================================
+// Detect pitch
+//
+// Nothing changes until the user presses Apply. Only Tune and Finetune are set; the sample
+// itself is never touched. Unclear sounds (breaks, snares, hats) get "No clear pitch".
+//==============================================================================================================
+
+namespace
+{
+const char* const kPitchClassNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+
+struct PitchDetectState
+{
+    bool active = false;
+    bool fromMore = false;
+    PitchDetectResult result;
+    uint8_t targetMode = 0; // 0 = nearest note in the project key, 1 = a chosen note
+    uint8_t notePc = 0;     // chosen note (pitch class) for targetMode 1
+    uint8_t selected = 0;   // which button the knob edits: 0 = Target, 1 = Key / Note
+    int targetNote = 0;
+    int8_t newTune = 0;
+    int8_t newFineTune = 0;
+    char line1[48];
+    char line2[48];
+    char value0[12];
+    char value1[20];
+} pd;
+
+void pitchDetectCompute()
+{
+    const float p = pd.result.note;
+    const int rounded = (int)lroundf(p);
+
+    if (pd.targetMode == 0)
+    {
+        // Nearest note in the project's Scale / Root note (Config > Project).
+        const uint8_t root = mtProject.values.padBoardRootNote % 12;
+        const uint8_t scale = mtProject.values.padBoardScale;
+        int best = rounded;
+        float bestDist = 1000.0f;
+        for (int n = rounded - 7; n <= rounded + 7; n++)
+        {
+            const int pc = ((n % 12) + 12) % 12;
+            if (!isInScale(pc + 12, root, scale))
+                continue;
+            const float dist = fabsf((float)n - p);
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                best = n;
+            }
+        }
+        pd.targetNote = best;
+    }
+    else
+    {
+        // The chosen note in whichever octave is closest.
+        pd.targetNote = pd.notePc + 12 * (int)lroundf((p - pd.notePc) / 12.0f);
+    }
+
+    const float shift = (float)pd.targetNote - p;
+    int tune = (int)lroundf(shift);
+    int fine = (int)lroundf((shift - (float)tune) * 100.0f);
+    tune = clamp<int>(tune, MIN_INSTRUMENT_TUNE, MAX_INSTRUMENT_TUNE);
+    fine = clamp<int>(fine, MIN_INSTRUMENT_FINETUNE, MAX_INSTRUMENT_FINETUNE);
+    pd.newTune = tune;
+    pd.newFineTune = fine;
+}
+
+const char* noteName(int n, char* buf, int len)
+{
+    n = clamp<int>(n, 0, 127);
+    snprintf(buf, len, "%s", &mtNotes[n][0]);
+    return buf;
+}
+
+void pitchDetectShow()
+{
+    if (pd.result.found)
+    {
+        pitchDetectCompute();
+
+        char detected[6], target[6];
+        const int nearest = (int)lroundf(pd.result.note);
+        const int cents = (int)lroundf((pd.result.note - (float)nearest) * 100.0f);
+        snprintf(pd.line1,
+                 sizeof(pd.line1),
+                 "Detected %s %+d cents   Clarity %d%%",
+                 noteName(nearest, detected, sizeof(detected)),
+                 cents,
+                 pd.result.clarity);
+        snprintf(pd.line2,
+                 sizeof(pd.line2),
+                 "-> %s    Tune %+d   Finetune %+d",
+                 noteName(pd.targetNote, target, sizeof(target)),
+                 pd.newTune,
+                 pd.newFineTune);
+
+        snprintf(pd.value0, sizeof(pd.value0), "%s", pd.targetMode == 0 ? "Key" : "Note");
+        if (pd.targetMode == 0)
+        {
+            const uint8_t scale = mtProject.values.padBoardScale <= MAX_SCALE ? mtProject.values.padBoardScale : 0;
+            snprintf(pd.value1,
+                     sizeof(pd.value1),
+                     "%s %s",
+                     kPitchClassNames[mtProject.values.padBoardRootNote % 12],
+                     scaleNames[scale]);
+        }
+        else
+        {
+            snprintf(pd.value1, sizeof(pd.value1), "%s", kPitchClassNames[pd.notePc]);
+        }
+    }
+    else
+    {
+        snprintf(pd.line1, sizeof(pd.line1), "%s", pd.result.reason ? pd.result.reason : "No clear pitch");
+        snprintf(pd.line2, sizeof(pd.line2), "Clarity %d%% - nothing changed", pd.result.clarity);
+    }
+
+    mtPopups.showInfoPopup(pd.line1, pd.line2);
+
+    const bool found = pd.result.found;
+    const char* names[8] = { found ? "Target" : "", found ? (pd.targetMode == 0 ? "Key" : "Note") : "", "", "", "", "", found ? "Cancel" : "", found ? "Apply" : "OK" };
+    const char* values[8] = { found ? pd.value0 : "", found ? pd.value1 : "", "", "", "", "", "", "" };
+
+    for (uint8_t i = 0; i < 8; i++)
+    {
+        display.setControlText(IE->label[i], names[i]);
+        display.setControlText2(IE->label[i], values[i]);
+        display.setControlColors(IE->label[i], display.getTheme().activeLabelsColors);
+        display.setRemoveControlStyle(IE->label[i], controlStyleSpecialFx2 | controlStyleShowBitmap);
+        display.refreshControl(IE->label[i]);
+    }
+
+    if (found)
+    {
+        display.setControlValue(IE->frameControl, pd.selected);
+        display.setControlShow(IE->frameControl);
+    }
+    else
+    {
+        display.setControlHide(IE->frameControl);
+    }
+    display.refreshControl(IE->frameControl);
+    display.synchronizeRefresh();
+}
+
+void pitchDetectClose(bool apply)
+{
+    if (!pd.active)
+    {
+        return;
+    }
+
+    if (apply && pd.result.found)
+    {
+        IE->editorInstrument->tune = pd.newTune;
+        IE->editorInstrument->fineTune = pd.newFineTune;
+        for (uint8_t i = 0; i < 8; i++)
+        {
+            instrumentPlayer[i].setRefreshBit(TUNE_MASK);
+            instrumentPlayer[i].setRefreshBit(FINETUNE_MASK);
+        }
+        newFileManager.setInstrumentStructChanged(mtProject.values.lastUsedInstrument);
+    }
+
+    pd.active = false;
+    mtPopups.hideInfoPopup();
+
+    // Back to the screen Detect was opened from, with its normal buttons.
+    IE->setDefaultScreenFunct();
+    if (pd.fromMore)
+    {
+        IE->setEffectScreenFunct();
+        IE->showEffectScreen();
+    }
+    else
+    {
+        IE->showInstrumentParams();
+    }
+}
+
+void pitchDetectEncoder(int16_t value)
+{
+    if (!pd.active || !pd.result.found || value == 0)
+    {
+        return;
+    }
+
+    if (pd.selected == 0)
+    {
+        pd.targetMode = pd.targetMode ? 0 : 1;
+    }
+    else if (pd.targetMode == 1)
+    {
+        pd.notePc = (uint8_t)(((int)pd.notePc + value) % 12 + 12) % 12;
+    }
+    // In Key mode the key comes from Config > Project, so there is nothing to turn.
+
+    pitchDetectShow();
+}
+
+void pitchDetectButton(uint8_t button, uint8_t state)
+{
+    if (state != buttonPress || !pd.active)
+    {
+        return;
+    }
+
+    const uint8_t idx = button - interfaceButton0;
+
+    if (!pd.result.found)
+    {
+        if (idx == 7)
+            pitchDetectClose(false); // OK
+        return;
+    }
+
+    switch (idx)
+    {
+        case 0:
+            if (pd.selected == 0)
+                pd.targetMode = pd.targetMode ? 0 : 1; // pressing Target again flips it
+            pd.selected = 0;
+            pitchDetectShow();
+            break;
+        case 1:
+            pd.selected = 1;
+            pitchDetectShow();
+            break;
+        case 6: pitchDetectClose(false); break; // Cancel
+        case 7: pitchDetectClose(true); break;  // Apply
+        default: break;
+    }
+}
+} // namespace
+
+static void pitchDetectOpen(bool fromMore)
+{
+    if (mtProject.values.lastUsedInstrument >= kSampleInstrumentsCount)
+    {
+        mtPopups.show(0, "Detect pitch works on sample instruments");
+        return;
+    }
+
+    pd.active = true;
+    pd.fromMore = fromMore;
+    pd.selected = 0;
+    pd.result = detectInstrumentPitch(mtProject.values.lastUsedInstrument);
+
+    if (pd.result.found)
+    {
+        // Start the Note target on the note that was heard.
+        pd.notePc = (uint8_t)((((int)lroundf(pd.result.note)) % 12 + 12) % 12);
+    }
+
+    // Only the Detect controls work while the popup is up.
+    IE->ip->clearButtonsRange(interfaceButton0, interfaceButton7);
+    IE->ip->clearButton(interfaceButtonLeft);
+    IE->ip->clearButton(interfaceButtonRight);
+    IE->ip->clearButton(interfaceButtonUp);
+    IE->ip->clearButton(interfaceButtonDown);
+    IE->ip->clearButton(interfaceButtonDelete);
+    for (uint8_t b = interfaceButton0; b <= interfaceButton7; b++)
+    {
+        IE->ip->setButtonObj(b, pitchDetectButton);
+    }
+    IE->ip->setPotObj(interfacePot0, pitchDetectEncoder);
+
+    pitchDetectShow();
+}
+
+static void pitchDetectAbort()
+{
+    pd.active = false; // the module is closing: drop the popup without changing anything
+}
+
+static void functEffectDetectPitch()
+{
+    pitchDetectOpen(true);
 }
