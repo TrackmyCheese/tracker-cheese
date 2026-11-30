@@ -59,7 +59,13 @@ jobs:
             SHORT_SHA=$(git rev-parse --short=7 HEAD)
             POSTFIX_ARGS="ORIGINAL_POSTFIX=CE_${SHORT_SHA} PLUS_POSTFIX=CE_${SHORT_SHA} MINI_POSTFIX=CE_${SHORT_SHA}"
           fi
-          make all $POSTFIX_ARGS 2>&1 | tee build_output.log
+          if ! make all $POSTFIX_ARGS 2>&1 | tee build_output.log; then
+            # Surface compiler / linker errors as annotations (readable without the full log).
+            grep -E "error|undefined reference|overflowed|will not fit" build_output.log | grep -v "Werror" | head -20 | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done
+            exit 1
+          fi
 
       - name: Build reference .ptfx Sample Editor plugins
         run: |
