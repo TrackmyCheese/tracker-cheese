@@ -478,8 +478,9 @@ void cDrumGridModule::onStepPad(uint8_t col, uint8_t state)
         }
         heldTrack = -1;
 
-        // A quick tap on an existing trig with nothing edited removes it (Elektron style).
-        if (!createdOnPress && !editedWhileHeld && heldTimer < kTapTimeMs && stepHasTrig(stepAt(track, step)))
+        // Pressing an existing hit and letting go without changing anything removes it, however
+        // long it was held (Elektron style). Turning the knob / adding FX while held keeps it.
+        if (!createdOnPress && !editedWhileHeld && stepHasTrig(stepAt(track, step)))
         {
             removeTrig(track, step);
         }
