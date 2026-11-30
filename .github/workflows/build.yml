@@ -131,6 +131,20 @@ jobs:
           cp -r synth-plugin-sdk/build/package/System/Synths/* build/sd-card/System/Synths/
           cp synth-plugin-sdk/build/package/LICENSE-PROPRIETARY.txt build/sd-card/System/Synths/
 
+      - name: Publish Original Tracker firmware to the "drum-grid-latest" release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # One release, replaced on every build: a plain .ptf download that works from a phone.
+          TAG=drum-grid-latest
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
+            --title "Drum Grid build $SHORT_SHA" \
+            --notes "Latest build of main ($SHORT_SHA). Original Tracker: PolyendTracker_*.ptf. Copy it to /Firmware/ on the SD card." \
+            build/*.ptf
+
       - name: Upload Firmware Artifacts (.ptf)
         uses: actions/upload-artifact@v4
         with:
