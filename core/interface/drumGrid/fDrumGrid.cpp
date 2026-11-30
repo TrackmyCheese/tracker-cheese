@@ -456,18 +456,36 @@ void cDrumGridModule::onStepPad(uint8_t col, uint8_t state)
         }
 
         cursorStep = step;
+        pendingShortcutFx = -1;
+
+        if (stepHasTrig(stepAt(track, step)))
+        {
+            // Double tap on a hit removes it. A single tap just selects it (hold + knob = locks).
+            if (lastTapTrack == (int8_t)track && lastTapStep == step && lastTapTimer < kDoubleTapMs)
+            {
+                lastTapTrack = -1;
+                removeTrig(track, step);
+                refreshGrid();
+                refreshLabels();
+                refreshStepPadLights();
+                return; // not held: its release is ignored
+            }
+            lastTapTrack = track;
+            lastTapStep = step;
+            lastTapTimer = 0;
+            createdOnPress = false;
+        }
+        else
+        {
+            placeTrig(track, step); // single tap on an empty step adds a hit
+            createdOnPress = true;
+            lastTapTrack = -1; // a quick second tap must not delete the hit just added
+        }
+
         heldTrack = track;
         heldStep = step;
         heldTimer = 0;
         editedWhileHeld = false;
-        createdOnPress = false;
-        pendingShortcutFx = -1;
-
-        if (!stepHasTrig(stepAt(track, step)))
-        {
-            placeTrig(track, step);
-            createdOnPress = true;
-        }
         previewStep(track, step);
     }
     else if (state == buttonRelease)
@@ -476,14 +494,7 @@ void cDrumGridModule::onStepPad(uint8_t col, uint8_t state)
         {
             return;
         }
-        heldTrack = -1;
-
-        // Pressing an existing hit and letting go without changing anything removes it, however
-        // long it was held (Elektron style). Turning the knob / adding FX while held keeps it.
-        if (!createdOnPress && !editedWhileHeld && stepHasTrig(stepAt(track, step)))
-        {
-            removeTrig(track, step);
-        }
+        heldTrack = -1; // releasing never removes anything (double tap does)
     }
 
     refreshGrid();

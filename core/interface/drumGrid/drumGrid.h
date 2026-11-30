@@ -35,7 +35,7 @@ class cDrumGridModule : public ModuleBase
     static constexpr uint8_t kStepsPerPage = strDrumGridData::kSteps;
     static constexpr uint8_t kMaxPages = 8;
     static constexpr uint8_t kShortcutCount = 16;
-    static constexpr uint16_t kTapTimeMs = 800; // released sooner than this with nothing edited = remove the hit
+    static constexpr uint16_t kDoubleTapMs = 400; // second press on the same hit within this = remove it
 
     // What the knob edits on the selected step. Matches the 8 buttons under the screen.
     enum enParam : uint8_t
@@ -120,6 +120,9 @@ class cDrumGridModule : public ModuleBase
     bool editedWhileHeld = false; // a lock was changed while the step was held
     bool createdOnPress = false;  // the trig was placed by this press
     elapsedMillis heldTimer;
+    elapsedMillis lastTapTimer; // for double tap = remove
+    int8_t lastTapTrack = -1;
+    uint8_t lastTapStep = 0;
 
     uint8_t selectedParam = paramInstrument;
     int8_t pendingShortcutFx = -1; // fx type waiting for "which slot?" when both are full
