@@ -139,9 +139,20 @@ static void functDown()
     DG->moveCursor(1, 0);
 }
 
-static void functDelete()
+// Delete on its own (pressed and released): clears the selected lock, or with Shift the
+// selected hit. Hold Delete and tap step pads to erase hits quickly (eraser).
+static void functDelete(uint8_t state)
 {
-    DG->onDelete(DG->buttons->isButtonPressed(interfaceButtonShift));
+    if (state == buttonPress)
+    {
+        DG->erasedWithDelete = false;
+    }
+    else if (state == buttonRelease)
+    {
+        if (!DG->erasedWithDelete)
+            DG->onDelete(DG->buttons->isButtonPressed(interfaceButtonShift));
+        DG->erasedWithDelete = false;
+    }
 }
 
 static void functPlayAction()
@@ -233,7 +244,7 @@ void cDrumGridModule::start(uint32_t options)
     ip->setButtonObj(interfaceButtonRight, buttonPress, functRight);
     ip->setButtonObj(interfaceButtonUp, buttonPress, functUp);
     ip->setButtonObj(interfaceButtonDown, buttonPress, functDown);
-    ip->setButtonObj(interfaceButtonDelete, buttonPress, functDelete);
+    ip->setButtonObj(interfaceButtonDelete, functDelete);
 
     for (uint8_t b = interfaceButton0; b <= interfaceButton7; b++)
     {
@@ -457,6 +468,18 @@ void cDrumGridModule::onStepPad(uint8_t col, uint8_t state)
 
         cursorStep = step;
         pendingShortcutFx = -1;
+
+        // Eraser: while Delete is held, tapping a step pad removes its hit.
+        if (buttons->isButtonPressed(interfaceButtonDelete))
+        {
+            erasedWithDelete = true;
+            if (stepHasTrig(stepAt(track, step)))
+                removeTrig(track, step);
+            refreshGrid();
+            refreshLabels();
+            refreshStepPadLights();
+            return;
+        }
 
         if (stepHasTrig(stepAt(track, step)))
         {

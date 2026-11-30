@@ -121,6 +121,7 @@ class cDrumGridModule : public ModuleBase
     bool createdOnPress = false;  // the trig was placed by this press
     elapsedMillis heldTimer;
     elapsedMillis lastTapTimer; // for double tap = remove
+    bool erasedWithDelete = false; // Delete held + pads tapped: skip Delete's own action on release
     int8_t lastTapTrack = -1;
     uint8_t lastTapStep = 0;
 
